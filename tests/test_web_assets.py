@@ -64,6 +64,11 @@ def test_index_html_has_no_csp_violating_inline_styles_or_handlers() -> None:
         assert f'data-view="{view}"' in html
         assert f'data-view-pane="{view}"' in html
 
+    # Persistent top execution bar includes compact Account chip
+    assert 'id="topAccountChip"' in html
+    assert 'id="topAccountEquity"' in html
+    assert 'id="topAccountMeta"' in html
+
 
 def test_app_js_is_xss_and_csp_clean() -> None:
     js = (WEB_ROOT / "app.js").read_text(encoding="utf-8")
@@ -74,6 +79,9 @@ def test_app_js_is_xss_and_csp_clean() -> None:
     assert "setAttribute('style'" not in js
     assert re.search(r"\.style\.", js) is None
     assert "document.write" not in js
+    assert "JSON.stringify(res.result)" not in js
+    assert "authData.pin_enabled && !authData.authenticated" in js
+    assert "state.initialized && !state.locked && !options.skipFetch" in js
 
 
 def test_manifest_uses_obsidian_dark_theme() -> None:

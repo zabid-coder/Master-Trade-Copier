@@ -99,6 +99,7 @@
     countdownTimer: null,
     deferredInstallPrompt: null,
     locked: false,
+    initialized: false,
     pendingDeleteProviderId: null,
     pendingDeleteTimer: null,
   };
@@ -284,7 +285,7 @@
   // =========================================================================
   // Navigation & Modals
   // =========================================================================
-  function switchView(viewName) {
+  function switchView(viewName, options = {}) {
     if (!VIEW_META[viewName]) return;
     state.view = viewName;
 
@@ -312,7 +313,9 @@
 
     if (viewName === "journal") {
       renderEquityCurve();
-      refreshSignals().catch(() => {});
+      if (state.initialized && !state.locked && !options.skipFetch) {
+        refreshSignals().catch(() => {});
+      }
     } else if (viewName === "positions") {
       renderPositionsView();
     } else if (viewName === "channels") {
@@ -399,9 +402,26 @@
       }
     });
 
-    es.onerror = () => {
+    es.onerror = async () => {
+      if (state.sse !== es) return;
       stopSSE();
       if (state.locked) return;
+      try {
+        const authResp = await fetch("/api/auth/status", {
+          cache: "no-store",
+          credentials: "same-origin",
+        });
+        if (authResp.ok) {
+          const authData = await authResp.json();
+          if (authData && authData.pin_enabled && !authData.authenticated) {
+            handleUnauthorized();
+            return;
+          }
+        }
+      } catch {
+        // Network error — fall through to reconnect backoff
+      }
+      if (state.locked || state.sse) return;
       setSseIndicator("reconnecting", "RECONNECTING");
       const delay = Math.min(10000, 1000 * 2 ** Math.min(state.sseAttempt, 4));
       state.sseAttempt += 1;
@@ -603,6 +623,9 @@
     const riskRules = (state.settings && state.settings.risk_rules) || {};
 
     $("overviewAcctTag").textContent = mode === "SIMULATION" ? "PAPER USD" : `${mode} USD`;
+    $("topAccountEquity").textContent = fmtCurrency(acct.equity || 0);
+    const loginTag = mt5.connected && mt5.login ? `#${mt5.login}` : mode === "SIMULATION" ? "PAPER" : mode;
+    $("topAccountMeta").textContent = loginTag;
     $("kpiEquity").textContent = fmtCurrency(acct.equity || 0);
     $("kpiBalance").textContent = fmtCurrency(acct.balance || 0);
     const flt = Number(acct.floating_pnl || 0);
@@ -898,7 +921,27 @@
       clearNode(list);
       const results = (res.result && Array.isArray(res.result.results)) ? res.result.results : [];
       if (!results.length) {
-        list.appendChild(el("div", "command-result-item", res.result ? JSON.stringify(res.result) : "No targets modified."));
+        const resultObj = res.result || {};
+        const friendlyReasons = {
+          REMOVE_SL_FORBIDDEN: "Stop-loss removal is blocked by hub safety rules (allow_remove_sl = false).",
+          NO_OPEN_POSITION: "No open position found for this provider.",
+          NO_MATCHING_OPEN_POSITION: "No matching open position linked to that reply message ID.",
+          NO_WAITING_SIGNAL: "No active waiting-entry signal found to cancel.",
+          NO_MATCHING_WAITING_SIGNAL: "No waiting-entry signal matched that reply message ID.",
+          UNKNOWN_COMMAND: "Command could not be matched to a supported management action.",
+        };
+        let summary = resultObj.message || friendlyReasons[reason];
+        if (!summary && act === "CANCEL_WAITING" && applied) {
+          summary = resultObj.signal_id
+            ? `Cancelled waiting-entry signal #${resultObj.signal_id}.`
+            : "Cancelled waiting-entry signal.";
+        }
+        if (!summary) {
+          summary = applied
+            ? `${act} applied (${reason}).`
+            : `${act} not applied — ${reason}.`;
+        }
+        list.appendChild(el("div", "command-result-item", summary));
       } else {
         results.forEach((r) => {
           list.appendChild(
@@ -1399,29 +1442,61 @@
     if (!id) return;
     const slRaw = $("editPosSl").value.trim();
     const tpRaw = $("editPosTp").value.trim();
+    if (slRaw === "" && tpRaw === "") {
+      toast("Enter a new SL or TP value.", "warn");
+      return;
+    }
+
+    const pos = state.positions.find((p) => p.id === id) || null;
+    const currentSl = pos ? Number(pos.stop_loss || 0) : null;
+    const currentTp = pos && Array.isArray(pos.take_profits) && pos.take_profits.length
+      ? Number(pos.take_profits[pos.take_profits.length - 1])
+      : null;
+
+    let slVal = null;
+    if (slRaw !== "") {
+      slVal = Number(slRaw);
+      if (!Number.isFinite(slVal) || slVal <= 0) {
+        toast("Stop Loss must be greater than 0.", "error");
+        return;
+      }
+    }
+
+    let tpVal = null;
+    if (tpRaw !== "") {
+      tpVal = Number(tpRaw);
+      if (!Number.isFinite(tpVal) || tpVal <= 0) {
+        toast("Take Profit must be greater than 0.", "error");
+        return;
+      }
+    }
+
+    const shouldModifySl = slVal !== null && (currentSl === null || Math.abs(slVal - currentSl) > 1e-9);
+    const shouldModifyTp = tpVal !== null && (currentTp === null || Math.abs(tpVal - currentTp) > 1e-9);
+    if (!shouldModifySl && !shouldModifyTp) {
+      toast("No changes to apply.", "info");
+      return;
+    }
+
     const btn = $("btnSavePositionEdit");
     btn.disabled = true;
     let appliedCount = 0;
     try {
-      if (slRaw !== "") {
+      if (shouldModifySl) {
         const res = await api(`/api/positions/${id}/action`, {
           method: "POST",
-          body: { action: "MODIFY_SL", price: Number(slRaw) },
+          body: { action: "MODIFY_SL", price: slVal },
         });
         if (!res.applied) throw new Error(`SL modify rejected: ${res.reason}`);
         appliedCount += 1;
       }
-      if (tpRaw !== "") {
+      if (shouldModifyTp) {
         const res = await api(`/api/positions/${id}/action`, {
           method: "POST",
-          body: { action: "MODIFY_TP", price: Number(tpRaw) },
+          body: { action: "MODIFY_TP", price: tpVal },
         });
         if (!res.applied) throw new Error(`TP modify rejected: ${res.reason}`);
         appliedCount += 1;
-      }
-      if (appliedCount === 0) {
-        toast("Enter a new SL or TP value.", "warn");
-        return;
       }
       closeModal("editPositionModal");
       toast("Position SL/TP updated.", "success");
@@ -1837,6 +1912,7 @@
       renderProvidersList();
       toast(`Updated provider ${providerId}.`, "success");
     } catch (err) {
+      renderProvidersList();
       toast(err.message, "error");
     }
   }
@@ -2221,6 +2297,8 @@
       $("pinOverlay").hidden = true;
       state.locked = false;
       await loadAllData();
+      state.initialized = true;
+      switchView(state.view, { skipFetch: true });
       startSSE();
       toast("Terminal unlocked.", "success");
     } catch (err) {
@@ -2386,7 +2464,7 @@
     registerServiceWorker();
 
     const hashView = window.location.hash.replace("#", "").trim();
-    if (VIEW_META[hashView]) switchView(hashView);
+    const initialView = VIEW_META[hashView] ? hashView : "overview";
 
     // Live countdown ticker for Waiting-Entry queue
     state.countdownTimer = window.setInterval(() => {
@@ -2398,11 +2476,14 @@
     try {
       const authStatus = await api("/api/auth/status");
       if (authStatus.pin_enabled && !authStatus.authenticated) {
+        switchView(initialView, { skipFetch: true });
         handleUnauthorized();
         return;
       }
       state.locked = false;
       await loadAllData();
+      state.initialized = true;
+      switchView(initialView, { skipFetch: true });
       startSSE();
     } catch (err) {
       setSseIndicator("reconnecting", "OFFLINE");
