@@ -1,48 +1,92 @@
-# Windows Hub Setup
+# Windows Hub Setup (v2.0.0)
 
-The always-on Windows PC owns the Telegram session, rule engine, and MetaTrader 5 terminal. The dashboard can then be installed on Windows, macOS, and Android as a Progressive Web App.
+An always-on Windows PC hosts the unified **Master Trade Copier v2.0.0** Trading Hub (SQLite WAL store, rule/risk engine, Telegram listener, MetaTrader 5 gateway, and PWA dashboard). You can install and monitor the dashboard on Windows, macOS, and Android over a private Tailscale network.
 
-## Prerequisites
+## Choose Your Installation Method
 
+### Option A — Prebuilt Windows Release Zip (No Python Required)
+
+1. Download **`Master-Trade-Copier-Windows.zip`** from the repository's GitHub Releases page and extract it to a permanent folder (for example `C:\MasterTradeCopier`).
+2. Inside the extracted folder you will find `Master Trade Copier\Master Trade Copier.exe`, `scripts\setup_windows.ps1`, `scripts\start_windows_hub.ps1`, and this guide.
+3. Verify the binary offline if desired:
+
+```powershell
+& ".\Master Trade Copier\Master Trade Copier.exe" --smoke-test
+```
+
+4. Launch the hub (without Telegram first, to test in `SIMULATION` mode):
+
+```powershell
+.\scripts\start_windows_hub.ps1 -NoTelegram -OpenBrowser
+```
+
+> If you also want live Telegram ingestion with the packaged exe, set `MTC_TELEGRAM_API_ID`, `MTC_TELEGRAM_API_HASH`, `MTC_TELEGRAM_CHATS` (and optional `MTC_ACCESS_PIN`) in your Windows user environment and create the session via the source setup below, then run `.\scripts\start_windows_hub.ps1`.
+
+### Option B — Source Setup (Full Telegram & MT5 Integration)
+
+Prerequisites:
 - Windows 10 or 11 with Python 3.11 or newer.
-- MetaTrader 5 installed and logged into a demo trading account.
-- A Telegram API ID and API hash from `https://my.telegram.org` under **API Development Tools**.
-- The usernames or numeric IDs of the signal channels to monitor.
+- MetaTrader 5 installed and logged into a **demo** trading account.
+- A Telegram API ID and API hash from `https://my.telegram.org` (**API Development Tools**).
+- Usernames or numeric IDs of the signal channels to monitor.
 
-## First-time setup
-
-Open PowerShell in the project directory and run:
+Open PowerShell in the project folder and run:
 
 ```powershell
 Set-ExecutionPolicy -Scope Process Bypass
 .\scripts\setup_windows.ps1
 ```
 
-The script creates an isolated Python environment, installs the Telegram and MT5 adapters, stores the Telegram application values in the current Windows user's environment, and starts Telegram's official login flow.
+The script:
+1. Creates `.venv` and installs `.[telegram,mt5]`.
+2. Saves `MTC_TELEGRAM_API_ID`, `MTC_TELEGRAM_API_HASH`, and `MTC_TELEGRAM_CHATS` to your Windows user environment.
+3. Prompts for an optional **`MTC_ACCESS_PIN`** (minimum 4 characters) to protect the dashboard when accessed over Tailscale.
+4. Runs `scripts\connect_telegram.py` to complete Telegram's official login flow.
 
-The Telegram session is saved under `%LOCALAPPDATA%\MasterTradeCopier\telegram`. Treat this session as a password: do not share it, sync it to cloud storage, or commit it to source control.
+Data and Telegram sessions are stored under `%LOCALAPPDATA%\MasterTradeCopier` (`mtc.db` and `telegram\master_trade_copier.session`). Treat `.session` files like passwords: never share them, sync them to cloud drives, or commit them to Git.
 
-## Start the hub
+## Starting the Unified Hub
 
 ```powershell
 .\scripts\start_windows_hub.ps1
 ```
 
-This starts the dashboard on `http://127.0.0.1:8787` and the Telegram monitor. The monitor observes new and edited messages from the configured sources. It does not place live orders yet.
+This runs one unified process (`trade_copier.launcher` or packaged `Master Trade Copier.exe`) on `http://127.0.0.1:8787` with:
+- Persistent SQLite WAL storage and background waiting-queue/heartbeat loop
+- Optional live Telegram listener (`--with-telegram`)
+- Institutional Dark Terminal PWA with real-time SSE (`/api/events`)
 
-## Access from macOS and Android
+Useful switches:
+- `-NoTelegram`: Start in local/simulation mode without starting the Telethon listener.
+- `-OpenBrowser`: Open `http://127.0.0.1:8787` automatically on launch.
+- `-Port 9000` / `-BindHost 127.0.0.1`: Customize bind address and port.
 
-Do not expose port 8787 directly to the public internet. Install Tailscale on the Windows PC, Mac, and Android device, and sign all devices into the same private tailnet. With the MTC hub running, open an Administrator PowerShell window on Windows and run:
+For a headless monitor-only process backed by SQLite (never auto-enabling `LIVE` mode), you can also run:
+
+```powershell
+.\.venv\Scripts\python.exe .\scripts\run_telegram_monitor.py
+```
+
+## Secure Remote Access (Tailscale Serve + PIN Lock)
+
+Do **not** expose port `8787` directly to the public internet.
+
+1. Set a Dashboard PIN (at least 4 characters) via `MTC_ACCESS_PIN` or inside **Risk & Hub Config → Security / PIN Lock**.
+2. Install Tailscale on the Windows PC, macOS, and Android devices, signed into the same private tailnet.
+3. With the hub running, open an Administrator PowerShell window on Windows and run:
 
 ```powershell
 tailscale serve --bg 8787
 tailscale serve status
 ```
 
-Tailscale prints a private HTTPS URL ending in `.ts.net`. Open that URL on each approved device, then install the web app from the browser menu. Tailscale Serve resumes after reboot when configured with `--bg`.
+4. Open the private `.ts.net` HTTPS URL printed by Tailscale on each device and install the PWA:
+   - **Windows**: Chrome or Edge → **Install app**
+   - **macOS**: Safari → **File → Add to Dock** (or Chrome install icon)
+   - **Android**: Chrome → **Install app** / **Add to Home screen**
 
-- Windows: Chrome or Edge **Install app**.
-- macOS: Safari **File > Add to Dock**, or the Chrome install action.
-- Android: Chrome **Install app** or **Add to Home screen**.
+## Moving from Simulation to Demo and Live
 
-Live order execution should only be enabled after the Telegram monitor, symbol mapping, broker precision, duplicate protection, and risk calculations have been validated on an MT5 demo account.
+- Always begin in **`SIMULATION`** mode to verify signal parsing, multi-symbol mapping/suffixes, prop-firm drawdown limits, and Smart Multi-TP slices.
+- Switch to **`DEMO`** only after MT5 is logged into a demo account (`DEMO` mode rejects real MT5 accounts).
+- **`LIVE`** mode requires explicit `"ENABLE LIVE"` confirmation (and PIN authentication when enabled) and safely reverts to `SIMULATION` on restart unless you explicitly enable `persist_live_mode`.

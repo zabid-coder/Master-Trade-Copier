@@ -1,13 +1,16 @@
 [project]
 name = "master-trade-copier"
-version = "0.1.0"
-description = "Deterministic Telegram to MT5 signal copier foundation."
+version = "2.0.0"
+description = "Institutional Telegram to MT5 Trading Hub with prop-firm risk control, Smart Multi-TP management, and Dark Terminal PWA."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
 authors = [
   { name = "Zabid Al Muttaki" }
 ]
+
+[project.scripts]
+master-trade-copier = "trade_copier.launcher:main"
 
 [project.optional-dependencies]
 api = [
@@ -21,7 +24,8 @@ mt5 = [
   "MetaTrader5>=5.0"
 ]
 dev = [
-  "pytest>=8.0"
+  "pytest>=8.0",
+  "pyinstaller>=6.0"
 ]
 
 [tool.pytest.ini_options]

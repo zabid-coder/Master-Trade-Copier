@@ -3,8 +3,17 @@ __pycache__/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+.superpowers/
 .venv/
 .env
+.DS_Store
+build/
+dist/
+release/
+*.egg-info/
 runtime/
+*.db
+*.db-wal
+*.db-shm
 *.session
 *.session-journal

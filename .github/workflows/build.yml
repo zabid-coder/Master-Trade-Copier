@@ -1,0 +1,154 @@
+name: Build & Release
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  verify:
+    name: Verify (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install dev dependencies
+        run: python -m pip install --upgrade pip && python -m pip install -e ".[dev]"
+
+      - name: Compile check
+        run: python -m compileall -q trade_copier scripts tests
+
+      - name: Run test suite
+        run: python -m pytest -q tests
+
+      - name: Launcher smoke test
+        run: python -m trade_copier.launcher --smoke-test
+
+      - name: Frontend syntax check
+        run: node --check web/app.js && node --check web/service-worker.js
+
+  package-macos:
+    name: Package macOS
+    needs: verify
+    runs-on: macos-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install package and PyInstaller
+        run: python -m pip install --upgrade pip && python -m pip install -e ".[dev]"
+
+      - name: Build macOS app bundle
+        run: python -m PyInstaller --noconfirm "Master Trade Copier.spec"
+
+      - name: Packaged macOS smoke test
+        run: '"dist/Master Trade Copier.app/Contents/MacOS/Master Trade Copier" --smoke-test'
+
+      - name: Zip macOS bundle
+        shell: bash
+        run: |
+          mkdir -p release
+          ditto -c -k --sequesterRsrc --keepParent "dist/Master Trade Copier.app" "release/Master-Trade-Copier-macOS.zip"
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Master-Trade-Copier-macOS
+          path: release/Master-Trade-Copier-macOS.zip
+          if-no-files-found: error
+
+  package-windows:
+    name: Package Windows
+    needs: verify
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install package and PyInstaller
+        run: python -m pip install --upgrade pip && python -m pip install -e ".[dev]"
+
+      - name: Build Windows bundle
+        run: python -m PyInstaller --noconfirm "Master Trade Copier.spec"
+
+      - name: Packaged Windows smoke test
+        shell: pwsh
+        run: '& "dist\Master Trade Copier\Master Trade Copier.exe" --smoke-test'
+
+      - name: Stage and zip Windows bundle
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "release/stage/scripts" | Out-Null
+          New-Item -ItemType Directory -Force -Path "release/stage/docs" | Out-Null
+          Copy-Item -Recurse -Force "dist/Master Trade Copier" "release/stage/Master Trade Copier"
+          Copy-Item -Force "scripts/setup_windows.ps1" "release/stage/scripts/"
+          Copy-Item -Force "scripts/start_windows_hub.ps1" "release/stage/scripts/"
+          Copy-Item -Force "docs/windows_hub_setup.md" "release/stage/docs/"
+          Copy-Item -Force "README.md" "release/stage/"
+          Copy-Item -Force "LICENSE" "release/stage/"
+          Compress-Archive -Path "release/stage/*" -DestinationPath "release/Master-Trade-Copier-Windows.zip" -Force
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Master-Trade-Copier-Windows
+          path: release/Master-Trade-Copier-Windows.zip
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [package-macos, package-windows]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Prepare release assets
+        run: |
+          mkdir -p release
+          cp artifacts/Master-Trade-Copier-macOS/Master-Trade-Copier-macOS.zip release/
+          cp artifacts/Master-Trade-Copier-Windows/Master-Trade-Copier-Windows.zip release/
+          ls -lh release/
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release/Master-Trade-Copier-macOS.zip
+            release/Master-Trade-Copier-Windows.zip
