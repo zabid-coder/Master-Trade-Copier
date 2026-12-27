@@ -1,4 +1,77 @@
-"""Core package for the Master Trade Copier V1 foundation."""
+"""Core package for the Master Trade Copier v2.0.0 Trading Hub."""
 
-__version__ = "0.1.0"
+from .config import (
+    HubSettings,
+    PositionManagementRules,
+    RiskRules,
+    SessionRules,
+    TradeRules,
+)
+from .models import (
+    AccountSnapshot,
+    BrokerAccountInfo,
+    BrokerSymbolInfo,
+    DecisionAction,
+    DecisionReason,
+    Direction,
+    Entry,
+    EntryType,
+    EquityPoint,
+    HubMode,
+    ManagementAction,
+    ManagementCommand,
+    MarketTick,
+    MultiTpMode,
+    NormalizedSignal,
+    OrderExecutionResult,
+    PositionRecord,
+    PositionStatus,
+    ProviderProfile,
+    SignalStatus,
+    SymbolSpec,
+    TelegramMessage,
+    TradeDecision,
+    VolumePlan,
+    WaitingSignal,
+)
+from .state import PositionStateMachine, SignalStateMachine
+from .symbols import SymbolMapper
 
+__version__ = "2.0.0"
+
+__all__ = [
+    "__version__",
+    "AccountSnapshot",
+    "BrokerAccountInfo",
+    "BrokerSymbolInfo",
+    "DecisionAction",
+    "DecisionReason",
+    "Direction",
+    "Entry",
+    "EntryType",
+    "EquityPoint",
+    "HubMode",
+    "HubSettings",
+    "ManagementAction",
+    "ManagementCommand",
+    "MarketTick",
+    "MultiTpMode",
+    "NormalizedSignal",
+    "OrderExecutionResult",
+    "PositionManagementRules",
+    "PositionRecord",
+    "PositionStateMachine",
+    "PositionStatus",
+    "ProviderProfile",
+    "RiskRules",
+    "SessionRules",
+    "SignalStateMachine",
+    "SignalStatus",
+    "SymbolMapper",
+    "SymbolSpec",
+    "TelegramMessage",
+    "TradeDecision",
+    "TradeRules",
+    "VolumePlan",
+    "WaitingSignal",
+]
