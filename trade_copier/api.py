@@ -1,8 +1,11 @@
 from __future__ import annotations
 
-from dataclasses import asdict, is_dataclass
+from dataclasses import fields, is_dataclass
+from datetime import datetime
+from enum import Enum
 from typing import Any
 
+from . import __version__
 from .models import BrokerSymbolInfo, MarketTick
 from .orchestrator import TradeCopierEngine
 
@@ -11,12 +14,16 @@ engine = TradeCopierEngine()
 
 
 def _jsonable(value: Any) -> Any:
-    if is_dataclass(value):
-        return {key: _jsonable(item) for key, item in asdict(value).items()}
-    if isinstance(value, tuple):
+    if is_dataclass(value) and not isinstance(value, type):
+        return {f.name: _jsonable(getattr(value, f.name)) for f in fields(value)}
+    if isinstance(value, dict):
+        return {str(key): _jsonable(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
         return [_jsonable(item) for item in value]
-    if hasattr(value, "value"):
+    if isinstance(value, Enum):
         return value.value
+    if isinstance(value, datetime):
+        return value.isoformat()
     return value
 
 
@@ -32,6 +39,7 @@ class AnalyzeRequest(BaseModel):
     raw_text: str
     bid: float
     ask: float
+    symbol: str = "XAUUSD"
     telegram_chat_id: int | str | None = None
     telegram_message_id: int | None = None
 
@@ -46,19 +54,22 @@ class SymbolInfoRequest(BaseModel):
     volume_max: float = 100.0
     volume_step: float = 0.01
     digits: int = 2
+    stops_level: int = 0
+    filling_mode: int = 0
 
 
-app = FastAPI(title="Master Trade Copier", version="0.1.0")
+app = FastAPI(title="Master Trade Copier", version=__version__)
 
 
 @app.get("/health")
 def health() -> dict[str, str]:
-    return {"status": "ok"}
+    return {"status": "ok", "version": __version__}
 
 
 @app.post("/signals/analyze")
 def analyze(payload: AnalyzeRequest, symbol_info: SymbolInfoRequest | None = None) -> dict[str, Any]:
-    tick = MarketTick(symbol="XAUUSD", bid=payload.bid, ask=payload.ask)
+    resolved_symbol = (symbol_info.canonical_symbol if symbol_info is not None else payload.symbol).upper().strip()
+    tick = MarketTick(symbol=resolved_symbol, bid=payload.bid, ask=payload.ask)
     info = None
     if symbol_info is not None:
         info = BrokerSymbolInfo(**symbol_info.model_dump())
@@ -71,4 +82,3 @@ def analyze(payload: AnalyzeRequest, symbol_info: SymbolInfoRequest | None = Non
         symbol_info=info,
     )
     return _jsonable(result)
-
