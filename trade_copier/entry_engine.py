@@ -1,23 +1,60 @@
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+
 from .config import TradeRules
-from .models import DecisionAction, DecisionReason, Direction, MarketTick, NormalizedSignal, TradeDecision
+from .models import (
+    DecisionAction,
+    DecisionReason,
+    Direction,
+    MarketTick,
+    NormalizedSignal,
+    SymbolSpec,
+    TradeDecision,
+)
+from .risk import to_utc
 
 
 class EntryEngine:
+    """Evaluates signal expiration, spread, R:R, and price proximity against trade/symbol rules."""
+
     def __init__(self, rules: TradeRules | None = None) -> None:
         self.rules = rules or TradeRules()
 
-    def decide(self, signal: NormalizedSignal, tick: MarketTick) -> TradeDecision:
+    def decide(
+        self,
+        signal: NormalizedSignal,
+        tick: MarketTick,
+        *,
+        now: datetime | None = None,
+        symbol_spec: SymbolSpec | None = None,
+    ) -> TradeDecision:
+        """Return ENTER, WAIT, or SKIP for a normalized signal given the current market tick."""
         if signal.direction is None or signal.entry is None or signal.stop_loss is None or not signal.take_profits:
             return TradeDecision.skip(DecisionReason.INVALID_SIGNAL, signal, "Signal is missing required trading fields.")
 
-        if tick.spread > self.rules.max_spread_price:
+        if self.rules.signal_expiration_minutes > 0:
+            current_time = to_utc(now) if now is not None else datetime.now(timezone.utc)
+            received_at = to_utc(signal.received_at)
+            if current_time - received_at >= timedelta(minutes=self.rules.signal_expiration_minutes):
+                return TradeDecision.skip(
+                    DecisionReason.SIGNAL_EXPIRED,
+                    signal,
+                    f"Signal exceeded {self.rules.signal_expiration_minutes}m expiration window.",
+                )
+
+        max_spread = symbol_spec.max_spread if symbol_spec is not None else self.rules.max_spread_price
+        entry_tolerance = symbol_spec.entry_tolerance if symbol_spec is not None else self.rules.entry_tolerance_price
+        max_wait_deviation = (
+            symbol_spec.max_wait_deviation if symbol_spec is not None else self.rules.max_wait_price_deviation
+        )
+
+        if tick.spread > max_spread + 1e-12:
             return TradeDecision(
                 action=DecisionAction.WAIT,
                 reason=DecisionReason.SPREAD_TOO_HIGH,
                 signal_fingerprint=signal.fingerprint(),
-                notes=(f"Spread {tick.spread:.5f} exceeds {self.rules.max_spread_price:.5f}.",),
+                notes=(f"Spread {tick.spread:.5f} exceeds {max_spread:.5f}.",),
             )
 
         price = tick.executable_price(signal.direction)
@@ -35,7 +72,7 @@ class EntryEngine:
             )
 
         entry = signal.entry
-        if entry.contains(price) or entry.distance_from(price) <= self.rules.entry_tolerance_price:
+        if entry.contains(price) or entry.distance_from(price) <= entry_tolerance + 1e-12:
             return TradeDecision(
                 action=DecisionAction.ENTER,
                 reason=DecisionReason.OK,
@@ -45,7 +82,7 @@ class EntryEngine:
             )
 
         if _is_chasing(signal.direction, price, entry.low, entry.high):
-            if entry.distance_from(price) > self.rules.max_wait_price_deviation:
+            if entry.distance_from(price) > max_wait_deviation + 1e-12:
                 return TradeDecision(
                     action=DecisionAction.SKIP,
                     reason=DecisionReason.PRICE_TOO_FAR,
@@ -105,4 +142,3 @@ def _is_chasing(direction: Direction, price: float, entry_low: float, entry_high
     if direction == Direction.BUY:
         return price > entry_high
     return price < entry_low
-
