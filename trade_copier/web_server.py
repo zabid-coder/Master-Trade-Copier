@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 from dataclasses import replace
+from datetime import datetime, timezone
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -24,7 +25,6 @@ from .models import (
     ManagementAction,
     MarketTick,
     ProviderProfile,
-    SignalStatus,
     SymbolSpec,
 )
 from .mt5_adapter import MT5ConnectionError
@@ -386,8 +386,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
             return
         raw_pin = payload.get("pin")
-        disable = payload.get("enabled") is False or payload.get("disable") is True or raw_pin in (None, "")
-        if disable:
+        explicit_disable = payload.get("enabled") is False or payload.get("disable") is True
+        if explicit_disable:
             self.hub.auth.disable_pin()
             self.hub.storage.add_audit("INFO", "auth", "Dashboard PIN lock disabled.")
             clear_cookie = f"{SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0"
@@ -395,6 +395,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 {"pin_enabled": False, "authenticated": True},
                 extra_headers={"Set-Cookie": clear_cookie},
             )
+            return
+        if raw_pin is None or not str(raw_pin).strip():
+            self._send_json({"error": "PIN must be at least 4 characters."}, HTTPStatus.BAD_REQUEST)
             return
         try:
             self.hub.auth.set_pin(str(raw_pin))
@@ -477,15 +480,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self._send_json(result)
 
     def _handle_cancel_waiting(self, signal_id: int) -> None:
-        sig = self.hub.storage.get_signal(signal_id)
-        if sig is None:
-            raise LookupError(f"Waiting signal {signal_id} not found")
-        if sig["status"] != SignalStatus.WAITING_ENTRY.value:
-            raise ValueError(f"Signal {signal_id} is in status {sig['status']}, not WAITING_ENTRY")
-        self.hub.storage.update_signal_status(signal_id, SignalStatus.CANCELLED)
-        self.hub.storage.add_audit("INFO", "waiting", f"Manually cancelled waiting signal {signal_id}.")
-        self.hub.event_bus.publish("waiting", {"cancelled_id": signal_id})
-        self._send_json({"cancelled": True, "id": signal_id})
+        self._send_json(self.hub.cancel_waiting_signal(signal_id))
 
     def _handle_position_action(self, position_id: int, payload: dict[str, Any]) -> None:
         raw_action = str(payload.get("action", "")).upper().strip()
@@ -496,7 +491,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if raw_action in {"HALF", "CLOSE_HALF"} and close_percent is None:
             close_percent = 50.0
         price = _opt_number(payload, "price")
-        res = self.hub.position_manager().manual_action(
+        res = self.hub.manual_position_action(
             position_id,
             action,
             close_percent=close_percent,
@@ -504,9 +499,6 @@ class DashboardHandler(BaseHTTPRequestHandler):
         )
         if res.get("reason") == "POSITION_NOT_FOUND":
             raise LookupError(f"Open position {position_id} not found")
-        if res.get("applied"):
-            self.hub._record_equity_snapshot()
-            self.hub.event_bus.publish("position", res)
         self._send_json(res)
 
     def _handle_create_provider(self, payload: dict[str, Any]) -> None:
@@ -631,22 +623,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
             reason = str(payload.get("reason", "Emergency kill-switch triggered")).strip() or "Emergency kill-switch triggered"
             close_all = bool(payload.get("close_all", payload.get("close_all_positions", False)))
             cancel_waiting = bool(payload.get("cancel_waiting", payload.get("cancel_all_waiting", False)))
-            summary = self.hub.execution.trip_kill_switch(
+            summary = self.hub.trip_kill_switch(
                 reason,
                 close_all=close_all,
                 cancel_waiting=cancel_waiting,
             )
-            if close_all:
-                self.hub._record_equity_snapshot()
-            self.hub.event_bus.publish("kill_switch", summary)
-            self.hub.event_bus.publish("status", {"kill_switch_active": True})
             self._send_json(summary)
             return
-        self.hub.execution.reset_kill_switch()
-        summary = {"active": False, "reason": ""}
-        self.hub.event_bus.publish("kill_switch", summary)
-        self.hub.event_bus.publish("status", {"kill_switch_active": False})
-        self._send_json(summary)
+        self._send_json(self.hub.reset_kill_switch())
 
     def _handle_sse(self) -> None:
         self.send_response(HTTPStatus.OK)
@@ -659,8 +643,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
         subscriber = self.hub.event_bus.subscribe()
         last_ping = time.monotonic()
         try:
-            initial = json.dumps(self.hub.status_payload())
-            self.wfile.write(f"event: status\ndata: {initial}\n\n".encode("utf-8"))
+            initial_event = {
+                "event": "status",
+                "data": self.hub.status_payload(),
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+            }
+            self.wfile.write(f"event: status\ndata: {json.dumps(initial_event)}\n\n".encode("utf-8"))
             self.wfile.flush()
 
             while not self.shutdown_event.is_set():
@@ -772,7 +760,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header(
             "Content-Security-Policy",
-            "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'",
+            "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'",
         )
 
     def log_message(self, format: str, *args: Any) -> None:

@@ -26,6 +26,7 @@ from .models import (
     Entry,
     EntryType,
     HubMode,
+    ManagementAction,
     MarketTick,
     NormalizedSignal,
     OrderExecutionResult,
@@ -180,56 +181,75 @@ class TradingHub:
         return round(total_risk / equity * 100.0, 4)
 
     def account_snapshot(self) -> AccountSnapshot:
-        mode = self.execution.current_mode()
-        mapper = self.storage.build_symbol_mapper()
-        open_positions = [p for p in self.storage.list_positions(open_only=True) if p.mode == mode]
+        with self._lock:
+            mode = self.execution.current_mode()
+            mapper = self.storage.build_symbol_mapper()
+            open_positions = [p for p in self.storage.list_positions(open_only=True) if p.mode == mode]
 
-        if mode == HubMode.SIMULATION:
-            raw = self.storage.get_setting_raw("paper_account")
-            acct = raw if isinstance(raw, dict) else {}
-            balance = float(acct.get("balance", 10_000.0))
-            floating_pnl = round(sum(pos.unrealized_pnl for pos in open_positions), 2)
-            equity = round(balance + floating_pnl, 2)
-            peak_equity = round(max(float(acct.get("peak_equity", balance)), equity, balance), 2)
-            daily_starting_equity = float(acct.get("daily_starting_equity", balance))
-            daily_realized_pnl = float(acct.get("daily_realized_pnl", 0.0))
-            open_risk_pct = self._open_risk_percent(mode, equity, mapper)
-            return AccountSnapshot(
-                balance=round(balance, 2),
-                equity=equity,
-                daily_realized_pnl=round(daily_realized_pnl, 2),
-                open_risk_percent=open_risk_pct,
-                open_positions=len(open_positions),
-                floating_pnl=floating_pnl,
-                peak_equity=peak_equity,
-                daily_starting_equity=round(daily_starting_equity, 2),
-            )
-
-        if self.mt5_gateway.is_connected:
-            try:
-                info = self.mt5_gateway.account_info()
-                floating_pnl = round(info.profit, 2)
-                equity = round(info.equity, 2)
-                balance = round(info.balance, 2)
+            if mode == HubMode.SIMULATION:
+                raw = self.storage.get_setting_raw("paper_account")
+                acct = raw if isinstance(raw, dict) else {}
+                balance = float(acct.get("balance", 10_000.0))
+                floating_pnl = round(sum(pos.unrealized_pnl for pos in open_positions), 2)
+                equity = round(balance + floating_pnl, 2)
+                peak_equity = round(max(float(acct.get("peak_equity", balance)), equity, balance), 2)
+                daily_starting_equity = float(acct.get("daily_starting_equity", balance))
+                daily_realized_pnl = float(acct.get("daily_realized_pnl", 0.0))
                 open_risk_pct = self._open_risk_percent(mode, equity, mapper)
                 return AccountSnapshot(
-                    balance=balance,
+                    balance=round(balance, 2),
                     equity=equity,
-                    daily_realized_pnl=0.0,
+                    daily_realized_pnl=round(daily_realized_pnl, 2),
                     open_risk_percent=open_risk_pct,
                     open_positions=len(open_positions),
                     floating_pnl=floating_pnl,
-                    peak_equity=max(balance, equity),
-                    daily_starting_equity=balance,
+                    peak_equity=peak_equity,
+                    daily_starting_equity=round(daily_starting_equity, 2),
                 )
-            except MT5ConnectionError:
-                pass
 
-        return AccountSnapshot(
-            balance=0.0,
-            equity=0.0,
-            open_positions=len(open_positions),
-        )
+            if self.mt5_gateway.is_connected:
+                try:
+                    info = self.mt5_gateway.account_info()
+                    floating_pnl = round(info.profit, 2)
+                    equity = round(info.equity, 2)
+                    balance = round(info.balance, 2)
+                    today_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+                    baseline_key = f"mt5_dd_baseline_{info.login}"
+                    raw_baseline = self.storage.get_setting_raw(baseline_key)
+                    stored = raw_baseline if isinstance(raw_baseline, dict) else {}
+                    peak_equity = round(max(float(stored.get("peak_equity", 0.0)), equity, balance), 2)
+                    if stored.get("utc_day") == today_utc and float(stored.get("daily_starting_equity", 0.0)) > 0:
+                        daily_starting_equity = round(float(stored["daily_starting_equity"]), 2)
+                    else:
+                        daily_starting_equity = balance if balance > 0 else equity
+                    daily_realized_pnl = round(balance - daily_starting_equity, 2)
+                    updated_baseline = {
+                        "utc_day": today_utc,
+                        "peak_equity": peak_equity,
+                        "daily_starting_equity": daily_starting_equity,
+                        "daily_realized_pnl": daily_realized_pnl,
+                    }
+                    if stored != updated_baseline:
+                        self.storage.set_setting_raw(baseline_key, updated_baseline)
+                    open_risk_pct = self._open_risk_percent(mode, equity, mapper)
+                    return AccountSnapshot(
+                        balance=balance,
+                        equity=equity,
+                        daily_realized_pnl=daily_realized_pnl,
+                        open_risk_percent=open_risk_pct,
+                        open_positions=len(open_positions),
+                        floating_pnl=floating_pnl,
+                        peak_equity=peak_equity,
+                        daily_starting_equity=daily_starting_equity,
+                    )
+                except MT5ConnectionError:
+                    pass
+
+            return AccountSnapshot(
+                balance=0.0,
+                equity=0.0,
+                open_positions=len(open_positions),
+            )
 
     def _record_equity_snapshot(self) -> None:
         snap = self.account_snapshot()
@@ -297,173 +317,175 @@ class TradingHub:
         if not cleaned:
             raise ValueError("Signal or command text is required.")
 
-        eval_now = to_utc(now) if now is not None else datetime.now(timezone.utc)
-        mode = self.execution.current_mode()
-        command = parse_management_command(cleaned, provider_id, telegram_chat_id, telegram_message_id)
-        if command is not None:
-            result = self.position_manager().apply_management_command(
-                command,
-                reply_to_message_id=reply_to_message_id,
-                chat_id=telegram_chat_id,
+        with self._lock:
+            eval_now = to_utc(now) if now is not None else datetime.now(timezone.utc)
+            mode = self.execution.current_mode()
+            command = parse_management_command(cleaned, provider_id, telegram_chat_id, telegram_message_id)
+            if command is not None:
+                result = self.position_manager().apply_management_command(
+                    command,
+                    reply_to_message_id=reply_to_message_id,
+                    chat_id=telegram_chat_id,
+                )
+                payload = {
+                    "kind": "command",
+                    "command": jsonable(command),
+                    "result": jsonable(result),
+                    "mode": mode.value,
+                    "analyzed_at": _to_utc_iso(eval_now),
+                }
+                if result.get("applied"):
+                    self._record_equity_snapshot()
+                    self.event_bus.publish("position", {"command": payload["command"], "result": payload["result"]})
+                self.event_bus.publish("command", payload)
+                return payload
+
+            settings = self.storage.load_settings()
+            mapper = self.storage.build_symbol_mapper()
+            provider = self.storage.get_provider(provider_id)
+            canonical = (symbol.upper().strip() if symbol else None) or mapper.canonical_from_text(cleaned) or "XAUUSD"
+            market_tick = self._resolve_tick_for_signal(canonical, mapper, tick=tick, bid=bid, ask=ask)
+            symbol_info = self._default_symbol_info(canonical, mapper)
+            account = account_override if account_override is not None else self.account_snapshot()
+
+            engine = TradeCopierEngine(
+                trade_rules=settings.trade_rules,
+                risk_rules=settings.risk_rules,
+                symbols=mapper,
+                duplicate_guard=SQLiteDuplicateGuard(self.storage),
+                session_rules=settings.session_rules,
             )
-            payload = {
-                "kind": "command",
-                "command": jsonable(command),
-                "result": jsonable(result),
-                "mode": mode.value,
-                "analyzed_at": _to_utc_iso(eval_now),
-            }
-            if result.get("applied"):
-                self._record_equity_snapshot()
-                self.event_bus.publish("position", {"command": payload["command"], "result": payload["result"]})
-            self.event_bus.publish("command", payload)
-            return payload
-
-        settings = self.storage.load_settings()
-        mapper = self.storage.build_symbol_mapper()
-        provider = self.storage.get_provider(provider_id)
-        canonical = (symbol.upper().strip() if symbol else None) or mapper.canonical_from_text(cleaned) or "XAUUSD"
-        market_tick = self._resolve_tick_for_signal(canonical, mapper, tick=tick, bid=bid, ask=ask)
-        symbol_info = self._default_symbol_info(canonical, mapper)
-        account = account_override if account_override is not None else self.account_snapshot()
-
-        engine = TradeCopierEngine(
-            trade_rules=settings.trade_rules,
-            risk_rules=settings.risk_rules,
-            symbols=mapper,
-            duplicate_guard=SQLiteDuplicateGuard(self.storage),
-            session_rules=settings.session_rules,
-        )
-        analysis = engine.analyze_message(
-            raw_text=cleaned,
-            provider_id=provider_id,
-            tick=market_tick,
-            telegram_chat_id=telegram_chat_id,
-            telegram_message_id=telegram_message_id,
-            account=account,
-            symbol_info=symbol_info,
-            received_at=received_at,
-            provider=provider,
-            session_rules=settings.session_rules,
-            kill_switch_active=self.execution.is_kill_switch_active(),
-            now=eval_now,
-        )
-
-        if analysis.signal.symbol and analysis.signal.symbol.upper() != symbol_info.canonical_symbol:
-            symbol_info = self._default_symbol_info(analysis.signal.symbol, mapper)
-
-        expires_at: datetime | None = None
-        if analysis.decision.action == DecisionAction.WAIT and settings.trade_rules.signal_expiration_minutes > 0:
-            expires_at = to_utc(analysis.signal.received_at) + timedelta(
-                minutes=settings.trade_rules.signal_expiration_minutes
+            analysis = engine.analyze_message(
+                raw_text=cleaned,
+                provider_id=provider_id,
+                tick=market_tick,
+                telegram_chat_id=telegram_chat_id,
+                telegram_message_id=telegram_message_id,
+                account=account,
+                symbol_info=symbol_info,
+                received_at=received_at,
+                provider=provider,
+                session_rules=settings.session_rules,
+                kill_switch_active=self.execution.is_kill_switch_active(),
+                now=eval_now,
             )
 
-        signal_id = self.storage.record_analysis(
-            analysis.signal,
-            analysis.validation,
-            analysis.decision,
-            expires_at=expires_at,
-            spread=market_tick.spread,
-        )
+            if analysis.signal.symbol and analysis.signal.symbol.upper() != symbol_info.canonical_symbol:
+                symbol_info = self._default_symbol_info(analysis.signal.symbol, mapper)
 
-        if (
-            analysis.decision.reason == DecisionReason.MAX_OVERALL_DRAWDOWN
-            or "AUTO_KILL_SWITCH_TRIGGERED" in analysis.decision.notes
-        ):
-            ks_summary = self.execution.trip_kill_switch("Max overall drawdown breached")
-            self.event_bus.publish("kill_switch", ks_summary)
-
-        executions: list[OrderExecutionResult] = []
-        if execute and analysis.decision.action == DecisionAction.ENTER:
-            if mode == HubMode.SIMULATION:
-                self.paper_gateway.update_tick(market_tick)
-            executions = self.execution.execute_entry(
-                analysis.signal,
-                analysis.decision,
-                symbol_info,
-                settings.position_rules,
-                signal_id=signal_id,
-            )
-            self._record_equity_snapshot()
-            if any(item.success for item in executions):
-                self.event_bus.publish(
-                    "position",
-                    {"signal_id": signal_id, "executions": jsonable(executions)},
+            expires_at: datetime | None = None
+            if analysis.decision.action == DecisionAction.WAIT and settings.trade_rules.signal_expiration_minutes > 0:
+                expires_at = to_utc(analysis.signal.received_at) + timedelta(
+                    minutes=settings.trade_rules.signal_expiration_minutes
                 )
 
-        if analysis.decision.action == DecisionAction.WAIT:
+            signal_id = self.storage.record_analysis(
+                analysis.signal,
+                analysis.validation,
+                analysis.decision,
+                expires_at=expires_at,
+                spread=market_tick.spread,
+            )
+
+            if (
+                analysis.decision.reason == DecisionReason.MAX_OVERALL_DRAWDOWN
+                or "AUTO_KILL_SWITCH_TRIGGERED" in analysis.decision.notes
+            ):
+                ks_summary = self.execution.trip_kill_switch("Max overall drawdown breached")
+                self.event_bus.publish("kill_switch", ks_summary)
+
+            executions: list[OrderExecutionResult] = []
+            if execute and analysis.decision.action == DecisionAction.ENTER:
+                if mode == HubMode.SIMULATION:
+                    self.paper_gateway.update_tick(market_tick)
+                executions = self.execution.execute_entry(
+                    analysis.signal,
+                    analysis.decision,
+                    symbol_info,
+                    settings.position_rules,
+                    signal_id=signal_id,
+                )
+                self._record_equity_snapshot()
+                if any(item.success for item in executions):
+                    self.event_bus.publish(
+                        "position",
+                        {"signal_id": signal_id, "executions": jsonable(executions)},
+                    )
+
+            if analysis.decision.action == DecisionAction.WAIT:
+                self.event_bus.publish(
+                    "waiting",
+                    {
+                        "signal_id": signal_id,
+                        "symbol": analysis.signal.symbol,
+                        "expires_at": _to_utc_iso(expires_at) if expires_at else None,
+                    },
+                )
+
+            stored_signal = self.storage.get_signal(signal_id)
+            signal_dict = jsonable(analysis.signal)
+            if stored_signal is not None:
+                signal_dict["status"] = stored_signal["status"]
+
+            response = {
+                "kind": "signal",
+                "signal_id": signal_id,
+                "mode": mode.value,
+                "analyzed_at": _to_utc_iso(eval_now),
+                "spread": round(market_tick.spread, 6),
+                "signal": signal_dict,
+                "validation": jsonable(analysis.validation),
+                "decision": jsonable(analysis.decision),
+                "executions": jsonable(executions),
+                "expires_at": _to_utc_iso(expires_at) if expires_at is not None else None,
+            }
             self.event_bus.publish(
-                "waiting",
+                "signal",
                 {
                     "signal_id": signal_id,
                     "symbol": analysis.signal.symbol,
-                    "expires_at": _to_utc_iso(expires_at) if expires_at else None,
+                    "direction": analysis.signal.direction.value if analysis.signal.direction else None,
+                    "action": analysis.decision.action.value,
+                    "reason": analysis.decision.reason.value,
                 },
             )
-
-        stored_signal = self.storage.get_signal(signal_id)
-        signal_dict = jsonable(analysis.signal)
-        if stored_signal is not None:
-            signal_dict["status"] = stored_signal["status"]
-
-        response = {
-            "kind": "signal",
-            "signal_id": signal_id,
-            "mode": mode.value,
-            "analyzed_at": _to_utc_iso(eval_now),
-            "spread": round(market_tick.spread, 6),
-            "signal": signal_dict,
-            "validation": jsonable(analysis.validation),
-            "decision": jsonable(analysis.decision),
-            "executions": jsonable(executions),
-            "expires_at": _to_utc_iso(expires_at) if expires_at is not None else None,
-        }
-        self.event_bus.publish(
-            "signal",
-            {
-                "signal_id": signal_id,
-                "symbol": analysis.signal.symbol,
-                "direction": analysis.signal.direction.value if analysis.signal.direction else None,
-                "action": analysis.decision.action.value,
-                "reason": analysis.decision.reason.value,
-            },
-        )
-        self.event_bus.publish(
-            "decision",
-            {
-                "signal_id": signal_id,
-                "action": analysis.decision.action.value,
-                "reason": analysis.decision.reason.value,
-                "executable_price": analysis.decision.executable_price,
-            },
-        )
-        return response
+            self.event_bus.publish(
+                "decision",
+                {
+                    "signal_id": signal_id,
+                    "action": analysis.decision.action.value,
+                    "reason": analysis.decision.reason.value,
+                    "executable_price": analysis.decision.executable_price,
+                },
+            )
+            return response
 
     def expire_waiting_signals(self, now: datetime | None = None) -> list[int]:
         """Expire WAITING_ENTRY signals that have passed their expiration timestamp."""
-        current = to_utc(now) if now is not None else datetime.now(timezone.utc)
-        settings = self.storage.load_settings()
-        ttl_minutes = settings.trade_rules.signal_expiration_minutes
-        expired_ids: list[int] = []
-        for row in self.storage.list_waiting_signals():
-            sid = int(row["id"])
-            expires_dt = _parse_iso_utc(row.get("expires_at"))
-            if expires_dt is None and ttl_minutes > 0:
-                received_dt = _parse_iso_utc(row.get("received_at"))
-                if received_dt is not None:
-                    expires_dt = received_dt + timedelta(minutes=ttl_minutes)
-            if expires_dt is not None and current >= expires_dt:
-                self.storage.update_signal_status(sid, SignalStatus.EXPIRED)
-                self.storage.add_audit(
-                    "INFO",
-                    "waiting",
-                    f"Waiting signal {sid} expired.",
-                    {"signal_id": sid, "symbol": row.get("canonical_symbol")},
-                )
-                expired_ids.append(sid)
-        if expired_ids:
-            self.event_bus.publish("waiting", {"expired_ids": expired_ids})
-        return expired_ids
+        with self._lock:
+            current = to_utc(now) if now is not None else datetime.now(timezone.utc)
+            settings = self.storage.load_settings()
+            ttl_minutes = settings.trade_rules.signal_expiration_minutes
+            expired_ids: list[int] = []
+            for row in self.storage.list_waiting_signals():
+                sid = int(row["id"])
+                expires_dt = _parse_iso_utc(row.get("expires_at"))
+                if expires_dt is None and ttl_minutes > 0:
+                    received_dt = _parse_iso_utc(row.get("received_at"))
+                    if received_dt is not None:
+                        expires_dt = received_dt + timedelta(minutes=ttl_minutes)
+                if expires_dt is not None and current >= expires_dt:
+                    self.storage.update_signal_status(sid, SignalStatus.EXPIRED)
+                    self.storage.add_audit(
+                        "INFO",
+                        "waiting",
+                        f"Waiting signal {sid} expired.",
+                        {"signal_id": sid, "symbol": row.get("canonical_symbol")},
+                    )
+                    expired_ids.append(sid)
+            if expired_ids:
+                self.event_bus.publish("waiting", {"expired_ids": expired_ids})
+            return expired_ids
 
     def _row_to_signal(self, row: dict[str, Any]) -> NormalizedSignal | None:
         if (
@@ -630,46 +652,106 @@ class TradingHub:
         if tick.bid <= 0 or tick.ask <= 0 or tick.ask < tick.bid:
             raise ValueError("Bid and ask prices are invalid.")
 
-        eval_now = to_utc(now) if now is not None else datetime.now(timezone.utc)
-        self.paper_gateway.update_tick(tick)
-        expired_ids = self.expire_waiting_signals(now=eval_now)
+        with self._lock:
+            eval_now = to_utc(now) if now is not None else datetime.now(timezone.utc)
+            self.paper_gateway.update_tick(tick)
+            expired_ids = self.expire_waiting_signals(now=eval_now)
 
-        settings = self.storage.load_settings()
-        mapper = self.storage.build_symbol_mapper()
-        tick_sym = tick.symbol.upper().strip()
-        waiting_events: list[dict[str, Any]] = []
+            settings = self.storage.load_settings()
+            mapper = self.storage.build_symbol_mapper()
+            tick_sym = tick.symbol.upper().strip()
+            waiting_events: list[dict[str, Any]] = []
 
-        for row in self.storage.list_waiting_signals():
-            canonical = str(row.get("canonical_symbol") or "").upper()
-            broker = str(row.get("broker_symbol") or "").upper()
-            if tick_sym not in {canonical, broker}:
-                continue
-            event = self._evaluate_waiting_signal(
-                row,
-                tick,
-                eval_now=eval_now,
-                settings=settings,
-                mapper=mapper,
+            for row in self.storage.list_waiting_signals():
+                canonical = str(row.get("canonical_symbol") or "").upper()
+                broker = str(row.get("broker_symbol") or "").upper()
+                if tick_sym not in {canonical, broker}:
+                    continue
+                event = self._evaluate_waiting_signal(
+                    row,
+                    tick,
+                    eval_now=eval_now,
+                    settings=settings,
+                    mapper=mapper,
+                )
+                if event is not None:
+                    waiting_events.append(event)
+
+            position_events = self.position_manager().process_tick(tick)
+            if position_events or any(ev["event_type"] == "WAITING_EXECUTED" for ev in waiting_events):
+                self._record_equity_snapshot()
+
+            payload = {
+                "tick": jsonable(tick),
+                "expired_signal_ids": expired_ids,
+                "waiting_events": waiting_events,
+                "position_events": position_events,
+            }
+            self.event_bus.publish("tick", {"symbol": tick.symbol, "bid": tick.bid, "ask": tick.ask})
+            if position_events:
+                self.event_bus.publish("position", {"events": position_events})
+            if waiting_events or expired_ids:
+                self.event_bus.publish("waiting", {"expired_ids": expired_ids, "events": waiting_events})
+            return payload
+
+    def trip_kill_switch(
+        self,
+        reason: str,
+        *,
+        close_all: bool = False,
+        cancel_waiting: bool = False,
+    ) -> dict[str, Any]:
+        with self._lock:
+            summary = self.execution.trip_kill_switch(
+                reason,
+                close_all=close_all,
+                cancel_waiting=cancel_waiting,
             )
-            if event is not None:
-                waiting_events.append(event)
+            if close_all:
+                self._record_equity_snapshot()
+            self.event_bus.publish("kill_switch", summary)
+            self.event_bus.publish("status", {"kill_switch_active": True})
+            return summary
 
-        position_events = self.position_manager().process_tick(tick)
-        if position_events or any(ev["event_type"] == "WAITING_EXECUTED" for ev in waiting_events):
-            self._record_equity_snapshot()
+    def reset_kill_switch(self) -> dict[str, Any]:
+        with self._lock:
+            self.execution.reset_kill_switch()
+            summary = {"active": False, "reason": ""}
+            self.event_bus.publish("kill_switch", summary)
+            self.event_bus.publish("status", {"kill_switch_active": False})
+            return summary
 
-        payload = {
-            "tick": jsonable(tick),
-            "expired_signal_ids": expired_ids,
-            "waiting_events": waiting_events,
-            "position_events": position_events,
-        }
-        self.event_bus.publish("tick", {"symbol": tick.symbol, "bid": tick.bid, "ask": tick.ask})
-        if position_events:
-            self.event_bus.publish("position", {"events": position_events})
-        if waiting_events or expired_ids:
-            self.event_bus.publish("waiting", {"expired_ids": expired_ids, "events": waiting_events})
-        return payload
+    def manual_position_action(
+        self,
+        position_id: int,
+        action: ManagementAction | str,
+        *,
+        close_percent: float | None = None,
+        price: float | None = None,
+    ) -> dict[str, Any]:
+        with self._lock:
+            res = self.position_manager().manual_action(
+                position_id,
+                action,
+                close_percent=close_percent,
+                price=price,
+            )
+            if res.get("applied"):
+                self._record_equity_snapshot()
+                self.event_bus.publish("position", res)
+            return res
+
+    def cancel_waiting_signal(self, signal_id: int) -> dict[str, Any]:
+        with self._lock:
+            sig = self.storage.get_signal(signal_id)
+            if sig is None:
+                raise LookupError(f"Waiting signal {signal_id} not found")
+            if sig["status"] != SignalStatus.WAITING_ENTRY.value:
+                raise ValueError(f"Signal {signal_id} is in status {sig['status']}, not WAITING_ENTRY")
+            self.storage.update_signal_status(signal_id, SignalStatus.CANCELLED)
+            self.storage.add_audit("INFO", "waiting", f"Manually cancelled waiting signal {signal_id}.")
+            self.event_bus.publish("waiting", {"cancelled_id": signal_id})
+            return {"cancelled": True, "id": signal_id}
 
     def reset_paper_account(
         self,
@@ -681,32 +763,33 @@ class TradingHub:
         if bal <= 0:
             raise ValueError("Paper account balance must be positive.")
 
-        for pos in self.storage.list_positions(open_only=True):
-            if pos.mode == HubMode.SIMULATION:
-                self.storage.update_position(
-                    replace(
-                        pos,
-                        remaining_volume=0.0,
-                        unrealized_pnl=0.0,
-                        status=PositionStatus.CLOSED,
-                        closed_at=datetime.now(timezone.utc),
+        with self._lock:
+            for pos in self.storage.list_positions(open_only=True):
+                if pos.mode == HubMode.SIMULATION:
+                    self.storage.update_position(
+                        replace(
+                            pos,
+                            remaining_volume=0.0,
+                            unrealized_pnl=0.0,
+                            status=PositionStatus.CLOSED,
+                            closed_at=datetime.now(timezone.utc),
+                        )
                     )
-                )
-        if clear_history:
-            self.storage.dedupe_clear()
+            if clear_history:
+                self.storage.dedupe_clear()
 
-        acct = {
-            "balance": bal,
-            "equity": bal,
-            "peak_equity": bal,
-            "daily_starting_equity": bal,
-            "daily_realized_pnl": 0.0,
-        }
-        self.storage.set_setting_raw("paper_account", acct)
-        self.storage.add_audit("INFO", "paper", f"Paper account reset to ${bal:,.2f}.", acct)
-        self._record_equity_snapshot()
-        self.event_bus.publish("status", {"paper_account": acct})
-        return acct
+            acct = {
+                "balance": bal,
+                "equity": bal,
+                "peak_equity": bal,
+                "daily_starting_equity": bal,
+                "daily_realized_pnl": 0.0,
+            }
+            self.storage.set_setting_raw("paper_account", acct)
+            self.storage.add_audit("INFO", "paper", f"Paper account reset to ${bal:,.2f}.", acct)
+            self._record_equity_snapshot()
+            self.event_bus.publish("status", {"paper_account": acct})
+            return acct
 
     def status_payload(self) -> dict[str, Any]:
         settings = self.storage.load_settings()

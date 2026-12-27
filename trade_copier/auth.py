@@ -123,6 +123,9 @@ class AuthManager:
         self.storage.set_setting_raw(SIGNING_SECRET_KEY, new_hex)
         return bytes.fromhex(new_hex)
 
+    def _rotate_signing_secret(self) -> None:
+        self.storage.set_setting_raw(SIGNING_SECRET_KEY, secrets.token_hex(32))
+
     def is_pin_enabled(self) -> bool:
         stored = self.storage.get_setting_raw(PIN_HASH_KEY)
         return isinstance(stored, str) and bool(stored.strip())
@@ -136,10 +139,12 @@ class AuthManager:
         encoded = f"pbkdf2_sha256${PBKDF2_ITERATIONS}${salt.hex()}${dk.hex()}"
         self.storage.set_setting_raw(PIN_HASH_KEY, encoded)
         self.storage.delete_setting_raw(PIN_DISABLED_KEY)
+        self._rotate_signing_secret()
 
     def disable_pin(self) -> None:
         self.storage.delete_setting_raw(PIN_HASH_KEY)
         self.storage.set_setting_raw(PIN_DISABLED_KEY, True)
+        self._rotate_signing_secret()
 
     def verify_pin(self, pin: str) -> bool:
         stored = self.storage.get_setting_raw(PIN_HASH_KEY)
@@ -159,7 +164,7 @@ class AuthManager:
         return hmac.compare_digest(actual_dk.hex(), expected_hex)
 
     def create_session_token(self, ttl_seconds: int = DEFAULT_SESSION_TTL_SECONDS) -> str:
-        expiry_ts = int(time.time()) + max(1, int(ttl_seconds))
+        expiry_ts = int(time.time()) + int(ttl_seconds)
         nonce = secrets.token_hex(16)
         payload = f"{expiry_ts}.{nonce}"
         sig = hmac.new(self._signing_secret(), payload.encode("utf-8"), hashlib.sha256).hexdigest()

@@ -74,7 +74,10 @@ class TelegramSignalListener:
             except Exception:
                 attempt += 1
             finally:
-                await self.disconnect()
+                try:
+                    await self.disconnect()
+                except Exception:
+                    pass
 
             if stop_event is not None and stop_event.is_set():
                 break

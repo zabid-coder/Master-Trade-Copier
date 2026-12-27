@@ -19,7 +19,7 @@ import pytest
 from trade_copier.auth import AuthManager
 from trade_copier.config import HubSettings
 from trade_copier.hub import EventBus, TradingHub
-from trade_copier.models import HubMode, MarketTick, SignalStatus
+from trade_copier.models import BrokerAccountInfo, HubMode, MarketTick, SignalStatus
 from trade_copier.storage import Storage
 from trade_copier.telegram_listener import TelegramConfig, TelegramSignalListener
 from trade_copier.web_server import create_server
@@ -156,6 +156,24 @@ def test_hub_end_to_end_http_api_execution_tick_and_pin_lock(tmp_path: Path) -> 
         assert code == 200 and logout_res["authenticated"] is False
         assert "Max-Age=0" in logout_headers.get("set-cookie", "")
 
+        # Empty or ambiguous /api/auth/pin payloads must NOT disable PIN
+        code, empty_res, _ = _http_json(
+            f"{base}/api/auth/pin",
+            method="POST",
+            body={},
+            headers={"Authorization": f"Bearer {login['token']}"},
+        )
+        assert code == 400 and "PIN" in empty_res["error"]
+        code, ambig_res, _ = _http_json(
+            f"{base}/api/auth/pin",
+            method="POST",
+            body={"enabled": True},
+            headers={"Authorization": f"Bearer {login['token']}"},
+        )
+        assert code == 400 and "PIN" in ambig_res["error"]
+        code, _still_locked, _ = _http_json(f"{base}/api/status")
+        assert code == 401
+
         # Disable PIN while authenticated
         code, dis_res, _ = _http_json(
             f"{base}/api/auth/pin",
@@ -164,6 +182,7 @@ def test_hub_end_to_end_http_api_execution_tick_and_pin_lock(tmp_path: Path) -> 
             headers={"Authorization": f"Bearer {login['token']}"},
         )
         assert code == 200 and dis_res["pin_enabled"] is False
+        assert hub.auth.verify_token(login["token"]) is False
         code, _, _ = _http_json(f"{base}/api/status")
         assert code == 200
     finally:
@@ -515,8 +534,10 @@ def test_sse_stream_delivers_initial_status_and_live_event(tmp_path: Path) -> No
         first_data = resp.readline().decode("utf-8").strip()
         blank = resp.readline().decode("utf-8")
         assert first_event == "event: status"
-        status_payload = json.loads(first_data.removeprefix("data: "))
-        assert status_payload["version"] == "2.0.0"
+        envelope = json.loads(first_data.removeprefix("data: "))
+        assert envelope["event"] == "status"
+        assert envelope["timestamp"]
+        assert envelope["data"]["version"] == "2.0.0"
         assert blank == "\n"
 
         # Publish live event and verify SSE delivers it immediately
@@ -604,3 +625,146 @@ def test_background_loop_starts_and_stops_cleanly(tmp_path: Path) -> None:
     finally:
         hub.stop()
     assert hub._bg_thread is None
+
+
+def test_concurrent_ticks_do_not_double_fill_waiting_signal(tmp_path: Path) -> None:
+    hub = TradingHub(db_path=tmp_path / "race.db")
+    try:
+        wait_res = hub.process_incoming_message(
+            "BUY GOLD 3370 - 3372\nSL 3360\nTP1 3395\nTP2 3405",
+            "gold-desk",
+            bid=3374.8,
+            ask=3375.0,
+        )
+        assert wait_res["decision"]["action"] == "WAIT"
+
+        barrier = threading.Barrier(4)
+        errors: list[Exception] = []
+        executed_count = 0
+        count_lock = threading.Lock()
+
+        def worker() -> None:
+            nonlocal executed_count
+            try:
+                barrier.wait(timeout=5)
+                res = hub.process_tick(MarketTick(symbol="XAUUSD", bid=3371.4, ask=3371.6))
+                if any(ev["event_type"] == "WAITING_EXECUTED" for ev in res["waiting_events"]):
+                    with count_lock:
+                        executed_count += 1
+            except Exception as exc:
+                with count_lock:
+                    errors.append(exc)
+
+        threads = [threading.Thread(target=worker) for _ in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=10)
+
+        assert not errors
+        assert executed_count == 1
+        assert len(hub.storage.list_positions(open_only=True)) == 1
+    finally:
+        hub.stop()
+
+
+def test_pin_rotation_revokes_previous_tokens_and_real_expired_token(tmp_path: Path) -> None:
+    with Storage(tmp_path / "auth.db") as store:
+        auth = AuthManager(store)
+        auth.set_pin("111111")
+        old_token = auth.create_session_token(ttl_seconds=3600)
+        expired_token = auth.create_session_token(ttl_seconds=-1)
+        assert auth.verify_token(old_token) is True
+        assert auth.verify_token(expired_token) is False
+
+        # Rotating PIN must invalidate old_token immediately
+        auth.set_pin("222222")
+        assert auth.verify_token(old_token) is False
+        new_token = auth.create_session_token(ttl_seconds=3600)
+        assert auth.verify_token(new_token) is True
+
+        # Disabling PIN must invalidate new_token too
+        auth.disable_pin()
+        assert auth.verify_token(new_token) is False
+
+
+def test_mt5_drawdown_baseline_persists_peak_equity_across_losses(tmp_path: Path) -> None:
+    class _FakeMT5:
+        def __init__(self, balance: float, equity: float) -> None:
+            self.is_connected = True
+            self._balance = balance
+            self._equity = equity
+
+        def account_info(self) -> BrokerAccountInfo:
+            return BrokerAccountInfo(
+                login=555001,
+                server="Demo-Server",
+                trade_mode="DEMO",
+                balance=self._balance,
+                equity=self._equity,
+                profit=round(self._equity - self._balance, 2),
+            )
+
+    fake_mt5 = _FakeMT5(10_000.0, 10_000.0)
+    hub = TradingHub(db_path=tmp_path / "mt5.db", mt5_gateway=fake_mt5)  # type: ignore[arg-type]
+    try:
+        settings = hub.storage.load_settings()
+        hub.storage.save_settings(replace(settings, mode=HubMode.DEMO))
+
+        snap1 = hub.account_snapshot()
+        assert snap1.peak_equity == 10_000.0
+        assert snap1.daily_starting_equity == 10_000.0
+
+        # Account drops from 10,000 -> 9,150 balance/equity
+        fake_mt5._balance = 9_150.0
+        fake_mt5._equity = 9_150.0
+        snap2 = hub.account_snapshot()
+        assert snap2.peak_equity == 10_000.0
+        assert snap2.daily_starting_equity == 10_000.0
+        assert snap2.daily_realized_pnl == -850.0
+
+        status = hub.status_payload()
+        assert status["drawdown"]["overall_drawdown_percent"] == 8.5
+    finally:
+        hub.stop()
+
+
+def test_telegram_listener_disconnect_error_does_not_abort_backoff(monkeypatch: pytest.MonkeyPatch) -> None:
+    listener = TelegramSignalListener(TelegramConfig(api_id=123, api_hash="hash"))
+    stop_event = asyncio.Event()
+    attempts = 0
+
+    async def fake_listen(chats: list[int | str], handler: Any) -> None:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise ConnectionError("drop")
+        stop_event.set()
+
+    async def bad_disconnect() -> None:
+        raise RuntimeError("disconnect boom")
+
+    async def fake_wait_for(coro: Any, timeout: float) -> Any:
+        coro.close()
+        raise TimeoutError()
+
+    monkeypatch.setattr(listener, "listen", fake_listen)
+    monkeypatch.setattr(listener, "disconnect", bad_disconnect)
+    monkeypatch.setattr(asyncio, "wait_for", fake_wait_for)
+
+    async def _noop(payload: dict[str, Any]) -> None:
+        return None
+
+    asyncio.run(listener.listen_forever(["@gold"], _noop, stop_event=stop_event, base_delay=0.1, max_delay=0.5))
+    assert attempts == 2
+
+
+def test_csp_style_src_is_strict_self(tmp_path: Path) -> None:
+    hub, server, base, _ = _start_test_server(tmp_path)
+    try:
+        code, _, headers = _http_json(f"{base}/api/health")
+        assert code == 200
+        assert "style-src 'self'" in headers["content-security-policy"]
+        assert "'unsafe-inline'" not in headers["content-security-policy"]
+    finally:
+        _stop_test_server(hub, server)
