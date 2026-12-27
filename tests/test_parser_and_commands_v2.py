@@ -177,6 +177,32 @@ def test_management_commands_and_remove_sl_detection() -> None:
     mod_tp = parse_management_command("Move TP1 3395", "p1")
     assert mod_tp is not None and mod_tp.action == ManagementAction.MODIFY_TP and mod_tp.price == 3395.0
 
+    mod_tp_to = parse_management_command("Move TP 1 to 3395", "p1")
+    assert mod_tp_to is not None and mod_tp_to.action == ManagementAction.MODIFY_TP and mod_tp_to.price == 3395.0
+
+    mod_target_to = parse_management_command("Update Target 2 to 3400", "p1")
+    assert mod_target_to is not None and mod_target_to.action == ManagementAction.MODIFY_TP and mod_target_to.price == 3400.0
+
+    close_num = parse_management_command("Close trade 2", "p1")
+    assert close_num is not None and close_num.action == ManagementAction.CLOSE_FULL and close_num.close_percent == 100.0
+
+    close_pct_word = parse_management_command("Close 30 percent", "p1")
+    assert close_pct_word is not None and close_pct_word.action == ManagementAction.CLOSE_PARTIAL and close_pct_word.close_percent == 30.0
+
     # Full trade signals must NOT be classified as management commands
     assert parse_management_command("BUY GOLD 3374\nSL 3365\nTP 3385", "p1") is None
     assert parse_management_command("SELL EUR/USD 1.0850 to 1.0860 SL 1.0890 TP1 1.0800", "p1") is None
+
+
+def test_spaced_pipe_and_semicolon_inline_delimiters() -> None:
+    for raw in (
+        "BUY GOLD 3374 | SL 3365 | TP1 3385 ; TP2 3395",
+        "BUY GOLD 3374 |SL 3365 |TP1 3385 ;TP2 3395",
+    ):
+        sig = SignalParser().parse(raw, ParseContext(provider_id="vip"))
+        assert sig.symbol == "XAUUSD"
+        assert sig.direction == Direction.BUY
+        assert sig.entry is not None and sig.entry.low == 3374.0 and sig.entry.high == 3374.0
+        assert sig.stop_loss == 3365.0
+        assert sig.take_profits == (3385.0, 3395.0)
+        assert SignalValidator().validate(sig).valid is True

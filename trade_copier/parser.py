@@ -35,7 +35,7 @@ EMOJI_BULLET_RE = re.compile(
     r"\u200B\u200D\u20E3\uFE0E\uFE0F\uFEFF]",
 )
 INLINE_CLAUSE_SPLIT_RE = re.compile(
-    r"(?<=\S)(?:\s+|[|;]\s*)(?=(?:STOP\s*LOSS|SL|TAKE\s*PROFIT(?:\s*\d+)?|TP(?:\s*\d+)?|TARGET(?:\s*\d+)?|ENTRY(?:\s+ZONE)?)\b)",
+    r"(?<=\S)(?:\s*[|;]\s*|\s+)(?=(?:STOP\s*LOSS|SL|TAKE\s*PROFIT(?:\s*\d+)?|TP(?:\s*\d+)?|TARGET(?:\s*\d+)?|ENTRY(?:\s+ZONE)?)\b)",
     re.IGNORECASE,
 )
 PAREN_PIP_RE = re.compile(r"\([^)]*(?:PIPS?|POINTS?|PTS?)\b[^)]*\)", re.IGNORECASE)

@@ -5,7 +5,6 @@ import re
 from .models import ManagementAction, ManagementCommand
 from .parser import (
     BUY_RE,
-    NUMBER_RE,
     SELL_RE,
     SL_RE as SIGNAL_SL_RE,
     TP_RE as SIGNAL_TP_RE,
@@ -32,22 +31,22 @@ BREAKEVEN_RE = re.compile(
 CLOSE_RE = re.compile(
     r"\b(?:CLOSE(?:\s+(?:NOW|FULL|ALL|HALF|PARTIAL))?\b"
     r"|EXIT\b"
-    r"|SECURE(?:\s+(?:HALF\b|PARTIAL\b|PROFIT(?:S)?\b|NOW\b|ALL\b|FULL\b|\d+(?:\.\d+)?\s*%))?"
-    r"|BOOK\s+(?:PARTIAL\b|HALF\b|\d+(?:\.\d+)?\s*%)"
-    r"|CUT\s+(?:HALF\b|PARTIAL\b|\d+(?:\.\d+)?\s*%)"
-    r"|TAKE\s+(?:HALF\b|PARTIAL\b|\d+(?:\.\d+)?\s*%))",
+    r"|SECURE(?:\s+(?:HALF\b|PARTIAL\b|PROFIT(?:S)?\b|NOW\b|ALL\b|FULL\b|\d+(?:\.\d+)?\s*(?:%|PERCENT\b)))?"
+    r"|BOOK\s+(?:PARTIAL\b|HALF\b|\d+(?:\.\d+)?\s*(?:%|PERCENT\b))"
+    r"|CUT\s+(?:HALF\b|PARTIAL\b|\d+(?:\.\d+)?\s*(?:%|PERCENT\b))"
+    r"|TAKE\s+(?:HALF\b|PARTIAL\b|\d+(?:\.\d+)?\s*(?:%|PERCENT\b)))",
     re.IGNORECASE,
 )
-HALF_RE = re.compile(r"\bHALF\b|(?<!\d)50\s*%", re.IGNORECASE)
+HALF_RE = re.compile(r"\bHALF\b|(?<!\d)50\s*(?:%|\bPERCENT\b)", re.IGNORECASE)
 PARTIAL_WORD_RE = re.compile(r"\bPARTIAL\b", re.IGNORECASE)
-PERCENT_RE = re.compile(r"(\d+(?:\.\d+)?)\s*%")
+PERCENT_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:%|\bPERCENT\b)", re.IGNORECASE)
 SL_MOD_RE = re.compile(
     r"\b(?:(?:MOVE|UPDATE|SET|ADJUST|TRAIL)\s+)?(?:SL|STOP\s*LOSS)\b(?:\s+TO)?\s*[:=@]?\s*(\d+(?:\.\d+)?)",
     re.IGNORECASE,
 )
 TP_MOD_RE = re.compile(
     r"\b(?:(?:MOVE|UPDATE|SET|ADJUST)\s+)?(?:TP\d*|TARGET\d*|TAKE\s*PROFIT\d*)\b"
-    r"(?:\s+(?:10|[1-9])(?=\s*[:=@]|\s+\d))?"
+    r"(?:\s+(?:10|[1-9])(?=\s*[:=@]|\s+\d|\s+TO\b))?"
     r"(?:\s+TO)?\s*[:=@]?\s*(\d+(?:\.\d+)?)",
     re.IGNORECASE,
 )
@@ -116,10 +115,6 @@ def parse_management_command(
                 close_percent = pct
         elif HALF_RE.search(text) or PARTIAL_WORD_RE.search(text):
             close_percent = 50.0
-        else:
-            numbers = [float(value) for value in NUMBER_RE.findall(text)]
-            if numbers and 0 < numbers[0] <= 100:
-                close_percent = numbers[0]
         action = ManagementAction.CLOSE_FULL if close_percent >= 100 else ManagementAction.CLOSE_PARTIAL
         return ManagementCommand(
             provider_id,
