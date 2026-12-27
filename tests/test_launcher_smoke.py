@@ -65,7 +65,7 @@ def test_frozen_macos_data_dir_and_browser_url(monkeypatch) -> None:
     monkeypatch.setattr(runtime_config.sys, "frozen", True, raising=False)
     monkeypatch.setattr(runtime_config.sys, "platform", "darwin")
     data_dir = runtime_config.default_data_dir({})
-    assert str(data_dir).endswith("Library/Application Support/MasterTradeCopier")
+    assert data_dir.as_posix().endswith("Library/Application Support/MasterTradeCopier")
 
     assert launcher._browser_url("0.0.0.0", 9000) == "http://127.0.0.1:9000"
     assert launcher._browser_url("::", 9001) == "http://127.0.0.1:9001"

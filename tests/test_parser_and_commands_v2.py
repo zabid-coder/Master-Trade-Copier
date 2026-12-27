@@ -11,7 +11,7 @@ from trade_copier.validation import SignalValidator
 
 def test_parse_context_received_at_is_not_frozen() -> None:
     first = ParseContext(provider_id="p1")
-    time.sleep(0.01)
+    time.sleep(0.05)
     second = ParseContext(provider_id="p1")
     assert second.received_at > first.received_at
 

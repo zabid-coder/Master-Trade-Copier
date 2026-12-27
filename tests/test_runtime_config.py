@@ -28,7 +28,7 @@ class TelegramRuntimeSettingsTests(unittest.TestCase):
         settings = TelegramRuntimeSettings.from_environment(values, require_chats=True)
         self.assertEqual(settings.api_id, 12345)
         self.assertEqual(settings.chats, ("@gold_desk",))
-        self.assertEqual(str(settings.session_path), "runtime/test_session")
+        self.assertEqual(settings.session_path.as_posix(), "runtime/test_session")
 
 
 if __name__ == "__main__":
