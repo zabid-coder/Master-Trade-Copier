@@ -379,6 +379,10 @@ class BrokerAccountInfo:
     leverage: int = 100
     company: str = ""
 
+    @property
+    def is_demo(self) -> bool:
+        return self.trade_mode.upper() == "DEMO"
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "login": self.login,
