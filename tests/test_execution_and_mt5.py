@@ -923,3 +923,146 @@ def test_mt5_request_dict_validates_stops_level_on_closing_side() -> None:
     assert res.success is True
     assert fake.sent_requests[0]["price"] == 3374.00
     gw.shutdown()
+
+
+def test_modify_sl_and_tp_reject_zero_negative_and_non_finite_prices(tmp_path: Path) -> None:
+    store = Storage(tmp_path / "mtc.db")
+    paper = PaperBrokerGateway(store)
+    sym = BrokerSymbolInfo("XAUUSD", "XAUUSD", 0.01, 0.01, 1.0, 0.01, 100.0, 0.01, 2)
+    exec_svc = ExecutionService(store, paper)
+    pos_mgr = PositionManager(store, paper, PositionManagementRules(allow_remove_sl=False))
+
+    sig = _gold_buy_signal(msg_id=11)
+    dec = TradeDecision(
+        DecisionAction.ENTER, DecisionReason.OK, sig.fingerprint(), 3374.0, 1.22,
+        volume_plan=VolumePlan(0.10, 90.0, 90.0, 900.0),
+    )
+    paper.update_tick(MarketTick("XAUUSD", bid=3373.8, ask=3374.0))
+    exec_svc.execute_entry(sig, dec, sym, PositionManagementRules())
+    pos = store.list_positions(open_only=True)[0]
+
+    # MODIFY_SL(price=0.0) must be blocked as REMOVE_SL_FORBIDDEN with audit log
+    res_zero_sl = pos_mgr.manual_action(pos.id, ManagementAction.MODIFY_SL, price=0.0)
+    assert res_zero_sl["applied"] is False
+    assert res_zero_sl["reason"] == DecisionReason.REMOVE_SL_FORBIDDEN.value
+    assert store.get_position(pos.id).stop_loss == 3365.0
+    assert any("MODIFY_SL" in log["message"] or "REMOVE_SL" in log["message"] for log in store.list_audit_logs())
+
+    # manual_action(REMOVE_SL) must also write an audit log entry
+    audits_before = len(store.list_audit_logs())
+    res_rem = pos_mgr.manual_action(pos.id, ManagementAction.REMOVE_SL)
+    assert res_rem["applied"] is False
+    assert res_rem["reason"] == DecisionReason.REMOVE_SL_FORBIDDEN.value
+    assert len(store.list_audit_logs()) == audits_before + 1
+
+    # Negative and non-finite prices return INVALID_PRICE
+    for bad_sl in (-10.0, float("nan"), float("inf"), float("-inf")):
+        res_bad = pos_mgr.manual_action(pos.id, ManagementAction.MODIFY_SL, price=bad_sl)
+        assert res_bad["applied"] is False
+        assert res_bad["reason"] == "INVALID_PRICE"
+
+    for bad_tp in (0.0, -5.0, float("nan"), float("inf")):
+        res_bad_tp = pos_mgr.manual_action(pos.id, ManagementAction.MODIFY_TP, price=bad_tp)
+        assert res_bad_tp["applied"] is False
+        assert res_bad_tp["reason"] == "INVALID_PRICE"
+
+    assert store.get_position(pos.id).stop_loss == 3365.0
+    store.close()
+
+
+def test_auto_breakeven_failed_only_emitted_once_per_tick(tmp_path: Path) -> None:
+    store = Storage(tmp_path / "mtc.db")
+    sym = BrokerSymbolInfo("XAUUSD", "XAUUSD", 0.01, 0.01, 1.0, 0.01, 100.0, 0.01, 2)
+
+    class FailModifyMT5Gateway(MetaTrader5Gateway):
+        def modify_position(self, ticket: int, stop_loss: float | None, take_profit: float | None) -> Any:
+            raise MT5ConnectionError("Broker modify offline")
+
+    fake = FakeMT5()
+    gw = FailModifyMT5Gateway()
+    gw.connect(mt5_module=fake)
+    exec_svc = ExecutionService(store, PaperBrokerGateway(store), mt5_gateway=gw)
+    exec_svc.set_mode(HubMode.DEMO)
+    pos_mgr = PositionManager(store, gw, PositionManagementRules(breakeven_after_tp_index=0))
+
+    sig = _gold_buy_signal(msg_id=12)
+    dec = TradeDecision(
+        DecisionAction.ENTER, DecisionReason.OK, sig.fingerprint(), 3374.0, 1.22,
+        volume_plan=VolumePlan(0.10, 90.0, 90.0, 900.0),
+    )
+    exec_svc.execute_entry(sig, dec, sym, PositionManagementRules())
+
+    events = pos_mgr.process_tick(MarketTick("XAUUSD", bid=3385.5, ask=3385.7))
+    be_failures = [ev for ev in events if ev["event_type"] == "AUTO_BREAKEVEN_FAILED"]
+    assert len(be_failures) == 1
+    db_be_failures = [
+        ev for ev in store.list_position_events(limit=50) if ev["event_type"] == "AUTO_BREAKEVEN_FAILED"
+    ]
+    assert len(db_be_failures) == 1
+    gw.shutdown()
+    store.close()
+
+
+def test_broker_rejection_emits_audit_and_failed_position_event(tmp_path: Path) -> None:
+    from trade_copier.models import OrderExecutionResult
+
+    store = Storage(tmp_path / "mtc.db")
+    sym = BrokerSymbolInfo("XAUUSD", "XAUUSD", 0.01, 0.01, 1.0, 0.01, 100.0, 0.01, 2)
+
+    class RequoteMT5Gateway(MetaTrader5Gateway):
+        def close_position(self, ticket: int, volume: float | None = None, exit_price: float | None = None) -> OrderExecutionResult:
+            return OrderExecutionResult(
+                success=False,
+                ticket=ticket,
+                retcode=10004,
+                comment="Requote",
+                broker_symbol="XAUUSD",
+                mode=HubMode.DEMO,
+            )
+
+        def modify_position(self, ticket: int, stop_loss: float | None, take_profit: float | None) -> OrderExecutionResult:
+            return OrderExecutionResult(
+                success=False,
+                ticket=ticket,
+                retcode=10016,
+                comment="Invalid stops",
+                broker_symbol="XAUUSD",
+                mode=HubMode.DEMO,
+            )
+
+    fake = FakeMT5()
+    gw = RequoteMT5Gateway()
+    gw.connect(mt5_module=fake)
+    exec_svc = ExecutionService(store, PaperBrokerGateway(store), mt5_gateway=gw)
+    exec_svc.set_mode(HubMode.DEMO)
+    pos_mgr = PositionManager(store, gw, PositionManagementRules(breakeven_after_tp_index=0))
+
+    sig = _gold_buy_signal(msg_id=13)
+    dec = TradeDecision(
+        DecisionAction.ENTER, DecisionReason.OK, sig.fingerprint(), 3374.0, 1.22,
+        volume_plan=VolumePlan(0.10, 90.0, 90.0, 900.0),
+    )
+    exec_svc.execute_entry(sig, dec, sym, PositionManagementRules())
+
+    # TP1 close returns retcode=10004 "Requote", and auto-BE returns retcode=10016 "Invalid stops"
+    events = pos_mgr.process_tick(MarketTick("XAUUSD", bid=3385.5, ask=3385.7))
+    tp_fail = [ev for ev in events if ev["event_type"] == "TP_CLOSE_FAILED"]
+    be_fail = [ev for ev in events if ev["event_type"] == "AUTO_BREAKEVEN_FAILED"]
+    assert len(tp_fail) == 1
+    assert tp_fail[0]["retcode"] == 10004
+    assert tp_fail[0]["comment"] == "Requote"
+    assert len(be_fail) == 1
+    assert be_fail[0]["retcode"] == 10016
+    assert be_fail[0]["comment"] == "Invalid stops"
+
+    audits = store.list_audit_logs(limit=20)
+    assert any(log["level"] == "WARNING" and "TP_CLOSE_FAILED" in log["message"] and "10004" in log["message"] for log in audits)
+    assert any(log["level"] == "WARNING" and "AUTO_BREAKEVEN_FAILED" in log["message"] and "10016" in log["message"] for log in audits)
+
+    # SL close rejection also records SL_CLOSE_FAILED
+    sl_events = pos_mgr.process_tick(MarketTick("XAUUSD", bid=3364.0, ask=3364.2))
+    sl_fail = [ev for ev in sl_events if ev["event_type"] == "SL_CLOSE_FAILED"]
+    assert len(sl_fail) == 1
+    assert sl_fail[0]["retcode"] == 10004
+    gw.shutdown()
+    store.close()

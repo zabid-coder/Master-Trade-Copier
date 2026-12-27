@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import math
 import os
 import platform
 import queue
@@ -14,6 +15,7 @@ from typing import Any
 from . import __version__
 from .auth import AuthManager
 from .commands import parse_management_command
+from .config import HubSettings, PositionManagementRules, RiskRules, SessionRules, TradeRules
 from .dedupe import SQLiteDuplicateGuard
 from .entry_engine import EntryEngine
 from .execution import ExecutionService
@@ -31,7 +33,9 @@ from .models import (
     NormalizedSignal,
     OrderExecutionResult,
     PositionStatus,
+    ProviderProfile,
     SignalStatus,
+    SymbolSpec,
     TradeDecision,
 )
 from .mt5_adapter import MT5ConnectionError, MetaTrader5Gateway, PaperBrokerGateway
@@ -71,6 +75,101 @@ def _parse_iso_utc(value: str | None) -> datetime | None:
     normalized = value.replace("Z", "+00:00") if value.endswith("Z") else value
     parsed = datetime.fromisoformat(normalized)
     return to_utc(parsed)
+
+
+def _require_dict(payload: dict[str, Any], key: str) -> dict[str, Any]:
+    if key not in payload or payload[key] is None:
+        return {}
+    raw = payload[key]
+    if not isinstance(raw, dict):
+        raise ValueError(f"{key} must be an object")
+    return raw
+
+
+def _require_finite(name: str, value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError(f"{name} must be a finite number")
+    return float(value)
+
+
+def normalize_allowed_symbols(raw: Any) -> tuple[str, ...]:
+    """Normalize provider allowed_symbols from a list/tuple or comma-separated string."""
+    if raw is None:
+        return ()
+    if isinstance(raw, str):
+        return tuple(part.strip().upper() for part in raw.split(",") if part.strip())
+    if isinstance(raw, (list, tuple)):
+        return tuple(str(item).strip().upper() for item in raw if str(item).strip())
+    raise ValueError("allowed_symbols must be a list of strings or a comma-separated string")
+
+
+def _validate_trade_rules(rules: TradeRules) -> None:
+    conf = _require_finite("min_parser_confidence", rules.min_parser_confidence)
+    if not (0.0 < conf <= 1.0):
+        raise ValueError("min_parser_confidence must be in (0, 1.0]")
+    rr = _require_finite("min_executable_rr", rules.min_executable_rr)
+    if rr <= 0:
+        raise ValueError("min_executable_rr must be > 0")
+    if _require_finite("entry_tolerance_price", rules.entry_tolerance_price) < 0:
+        raise ValueError("entry_tolerance_price must be >= 0")
+    if _require_finite("max_wait_price_deviation", rules.max_wait_price_deviation) < 0:
+        raise ValueError("max_wait_price_deviation must be >= 0")
+    if _require_finite("max_spread_price", rules.max_spread_price) < 0:
+        raise ValueError("max_spread_price must be >= 0")
+    if isinstance(rules.signal_expiration_minutes, bool) or rules.signal_expiration_minutes < 1:
+        raise ValueError("signal_expiration_minutes must be >= 1")
+    if isinstance(rules.rr_target_index, bool) or rules.rr_target_index < 0:
+        raise ValueError("rr_target_index must be >= 0")
+
+
+def _validate_risk_rules(rules: RiskRules) -> None:
+    for field_name in (
+        "risk_per_trade_percent",
+        "max_risk_per_trade_percent",
+        "daily_loss_limit_percent",
+        "max_overall_drawdown_percent",
+        "max_open_risk_percent",
+    ):
+        val = _require_finite(field_name, getattr(rules, field_name))
+        if not (0.0 < val <= 100.0):
+            raise ValueError(f"{field_name} must be in (0, 100]")
+    if isinstance(rules.max_positions, bool) or rules.max_positions < 1:
+        raise ValueError("max_positions must be >= 1")
+
+
+def _validate_position_rules(rules: PositionManagementRules) -> None:
+    for pct in rules.tp_close_percentages:
+        val = _require_finite("tp_close_percentages", pct)
+        if val < 0:
+            raise ValueError("tp_close_percentages entries must be >= 0")
+    if _require_finite("breakeven_offset_price", rules.breakeven_offset_price) < 0:
+        raise ValueError("breakeven_offset_price must be >= 0")
+
+
+def _validate_symbol_spec(spec: SymbolSpec) -> None:
+    if _require_finite("max_spread", spec.max_spread) < 0:
+        raise ValueError("max_spread must be >= 0")
+    if _require_finite("entry_tolerance", spec.entry_tolerance) < 0:
+        raise ValueError("entry_tolerance must be >= 0")
+    if _require_finite("max_wait_deviation", spec.max_wait_deviation) < 0:
+        raise ValueError("max_wait_deviation must be >= 0")
+    if _require_finite("tick_size", spec.tick_size) <= 0:
+        raise ValueError("tick_size must be > 0")
+    if _require_finite("tick_value", spec.tick_value) <= 0:
+        raise ValueError("tick_value must be > 0")
+    if _require_finite("point", spec.point) < 0:
+        raise ValueError("point must be >= 0")
+    vol_min = _require_finite("volume_min", spec.volume_min)
+    vol_step = _require_finite("volume_step", spec.volume_step)
+    vol_max = _require_finite("volume_max", spec.volume_max)
+    if vol_min <= 0:
+        raise ValueError("volume_min must be > 0")
+    if vol_step <= 0:
+        raise ValueError("volume_step must be > 0")
+    if vol_max < vol_min:
+        raise ValueError("volume_max must be >= volume_min")
+    if isinstance(spec.digits, bool) or spec.digits < 0:
+        raise ValueError("digits must be >= 0")
 
 
 class EventBus:
@@ -342,11 +441,22 @@ class TradingHub:
 
             settings = self.storage.load_settings()
             mapper = self.storage.build_symbol_mapper()
-            provider = self.storage.get_provider(provider_id)
-            canonical = (symbol.upper().strip() if symbol else None) or mapper.canonical_from_text(cleaned) or "XAUUSD"
-            market_tick = self._resolve_tick_for_signal(canonical, mapper, tick=tick, bid=bid, ask=ask)
+            provider = (
+                self.storage.get_provider(provider_id)
+                or self.storage.find_provider_by_chat_ref(telegram_chat_id)
+                or self.storage.find_provider_by_chat_ref(provider_id)
+            )
+            parsed_canonical = mapper.canonical_from_text(cleaned)
+            explicit_symbol = symbol.upper().strip() if symbol else None
+            tick_symbol = explicit_symbol or parsed_canonical or "XAUUSD"
+            canonical = parsed_canonical or explicit_symbol or "XAUUSD"
+            market_tick = self._resolve_tick_for_signal(tick_symbol, mapper, tick=tick, bid=bid, ask=ask)
             symbol_info = self._default_symbol_info(canonical, mapper)
-            account = account_override if account_override is not None else self.account_snapshot()
+            account = (
+                account_override
+                if (account_override is not None and not execute and mode == HubMode.SIMULATION)
+                else self.account_snapshot()
+            )
 
             engine = TradeCopierEngine(
                 trade_rules=settings.trade_rules,
@@ -553,7 +663,11 @@ class TradingHub:
         # Promoted to ENTER: re-check kill-switch, provider, session, and prop-firm risk guards
         if self.execution.is_kill_switch_active():
             return None
-        provider = self.storage.get_provider(sig.provider_id)
+        provider = (
+            self.storage.get_provider(sig.provider_id)
+            or self.storage.find_provider_by_chat_ref(sig.telegram_chat_id)
+            or self.storage.find_provider_by_chat_ref(sig.provider_id)
+        )
         if provider is not None:
             if not provider.enabled:
                 self.storage.update_signal_status(sid, SignalStatus.REJECTED)
@@ -566,7 +680,7 @@ class TradingHub:
                 }
             if provider.allowed_symbols:
                 allowed = {s.upper().strip() for s in provider.allowed_symbols if s.strip()}
-                if sig.symbol.upper() not in allowed:
+                if allowed and sig.symbol.upper() not in allowed:
                     self.storage.update_signal_status(sid, SignalStatus.REJECTED)
                     return {
                         "signal_id": sid,
@@ -693,6 +807,132 @@ class TradingHub:
             if waiting_events or expired_ids:
                 self.event_bus.publish("waiting", {"expired_ids": expired_ids, "events": waiting_events})
             return payload
+
+    def set_mode(self, mode: HubMode | str, confirm_phrase: str | None = None) -> HubMode:
+        with self._lock:
+            resolved = self.execution.set_mode(mode, confirm_phrase=confirm_phrase)
+            self.event_bus.publish("status", {"mode": resolved.value})
+            return resolved
+
+    def update_settings(self, payload: dict[str, Any]) -> HubSettings:
+        with self._lock:
+            current = self.storage.load_settings()
+            trade_patch = _require_dict(payload, "trade_rules")
+            risk_patch = _require_dict(payload, "risk_rules")
+            pos_patch = _require_dict(payload, "position_rules")
+            session_patch = _require_dict(payload, "session_rules")
+            if "tp_close_percentages" in pos_patch and not isinstance(pos_patch["tp_close_percentages"], (list, tuple)):
+                raise ValueError("tp_close_percentages must be a list of numbers")
+            try:
+                trade_rules = TradeRules.from_dict({**current.trade_rules.to_dict(), **trade_patch})
+                risk_rules = RiskRules.from_dict({**current.risk_rules.to_dict(), **risk_patch})
+                position_rules = PositionManagementRules.from_dict({**current.position_rules.to_dict(), **pos_patch})
+                session_rules = SessionRules.from_dict({**current.session_rules.to_dict(), **session_patch})
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"Invalid settings payload: {exc}") from exc
+            _validate_trade_rules(trade_rules)
+            _validate_risk_rules(risk_rules)
+            _validate_position_rules(position_rules)
+            updated = replace(
+                current,
+                broker_suffix=str(payload["broker_suffix"]).strip()
+                if "broker_suffix" in payload
+                else current.broker_suffix,
+                persist_live_mode=bool(payload["persist_live_mode"])
+                if "persist_live_mode" in payload
+                else current.persist_live_mode,
+                trade_rules=trade_rules,
+                risk_rules=risk_rules,
+                position_rules=position_rules,
+                session_rules=session_rules,
+            )
+            self.storage.save_settings(updated)
+            if "broker_suffix" in payload:
+                self.storage.apply_broker_suffix(updated.broker_suffix)
+            self.storage.add_audit("INFO", "settings", "Updated hub settings.")
+            self.event_bus.publish("status", {"settings_updated": True})
+            return updated
+
+    def upsert_provider(self, provider: ProviderProfile) -> ProviderProfile:
+        multiplier = _require_finite("risk_multiplier", provider.risk_multiplier)
+        if multiplier <= 0:
+            raise ValueError("risk_multiplier must be positive")
+        allowed = normalize_allowed_symbols(provider.allowed_symbols)
+        cleaned = replace(provider, risk_multiplier=multiplier, allowed_symbols=allowed)
+        with self._lock:
+            saved = self.storage.upsert_provider(cleaned)
+            self.storage.add_audit("INFO", "provider", f"Upserted provider '{saved.id}'.", saved.to_dict())
+            self.event_bus.publish("status", {"provider_id": saved.id})
+            return saved
+
+    def update_provider(self, provider_id: str, payload: dict[str, Any]) -> ProviderProfile:
+        with self._lock:
+            existing = self.storage.get_provider(provider_id)
+            if existing is None:
+                raise LookupError(f"Provider '{provider_id}' not found")
+            if "risk_multiplier" in payload and payload["risk_multiplier"] is not None and payload["risk_multiplier"] != "":
+                try:
+                    raw_mult = float(payload["risk_multiplier"])
+                except (TypeError, ValueError) as exc:
+                    raise ValueError("risk_multiplier must be a number") from exc
+                multiplier = _require_finite("risk_multiplier", raw_mult)
+                if isinstance(payload["risk_multiplier"], bool):
+                    raise ValueError("risk_multiplier must be a finite number")
+            else:
+                multiplier = existing.risk_multiplier
+            if multiplier <= 0:
+                raise ValueError("risk_multiplier must be positive")
+            allowed = (
+                normalize_allowed_symbols(payload.get("allowed_symbols"))
+                if "allowed_symbols" in payload
+                else existing.allowed_symbols
+            )
+            updated = replace(
+                existing,
+                name=str(payload["name"]).strip() if "name" in payload else existing.name,
+                chat_ref=str(payload["chat_ref"]).strip() if "chat_ref" in payload else existing.chat_ref,
+                enabled=bool(payload["enabled"]) if "enabled" in payload else existing.enabled,
+                risk_multiplier=multiplier,
+                allowed_symbols=allowed,
+            )
+            return self.upsert_provider(updated)
+
+    def delete_provider(self, provider_id: str) -> bool:
+        with self._lock:
+            deleted = self.storage.delete_provider(provider_id)
+            if deleted:
+                self.storage.add_audit("INFO", "provider", f"Deleted provider '{provider_id}'.")
+                self.event_bus.publish("status", {"deleted_provider_id": provider_id})
+            return deleted
+
+    def upsert_symbol(self, spec: SymbolSpec) -> SymbolSpec:
+        _validate_symbol_spec(spec)
+        with self._lock:
+            saved = self.storage.upsert_symbol(spec)
+            self.storage.add_audit("INFO", "symbol", f"Updated symbol mapping for {saved.canonical_symbol}.", saved.to_dict())
+            self.event_bus.publish("status", {"symbol": saved.canonical_symbol})
+            return saved
+
+    def update_symbol(self, canonical: str, payload: dict[str, Any]) -> SymbolSpec:
+        key = canonical.upper().strip()
+        with self._lock:
+            existing = self.storage.get_symbol(key)
+            merged = existing.to_dict() if existing is not None else {"canonical_symbol": key}
+            merged.update(payload)
+            merged["canonical_symbol"] = key
+            try:
+                spec = SymbolSpec.from_dict(merged)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"Invalid symbol specification: {exc}") from exc
+            return self.upsert_symbol(spec)
+
+    def apply_broker_suffix(self, suffix: str) -> list[SymbolSpec]:
+        cleaned = str(suffix or "").strip()
+        with self._lock:
+            symbols = self.storage.apply_broker_suffix(cleaned)
+            self.storage.add_audit("INFO", "symbol", f"Applied global broker suffix '{cleaned}'.")
+            self.event_bus.publish("status", {"broker_suffix": cleaned})
+            return symbols
 
     def trip_kill_switch(
         self,

@@ -4,6 +4,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_FLOOR
+import math
 from typing import Any
 
 from .config import PositionManagementRules
@@ -15,6 +16,7 @@ from .models import (
     ManagementAction,
     ManagementCommand,
     MarketTick,
+    OrderExecutionResult,
     PositionRecord,
     PositionStatus,
     SignalStatus,
@@ -196,7 +198,7 @@ class PositionManager:
                 if closed is not None:
                     events.append(closed)
                 elif err is not None:
-                    events.append(self._record_gateway_error(pos, "SL_CLOSE_FAILED", err))
+                    events.append(self._record_failure(pos, "SL_CLOSE_FAILED", err))
                 continue
 
             # 2) Unhit TP slices in order
@@ -204,6 +206,7 @@ class PositionManager:
             if not plan and pos.take_profits:
                 plan = build_tp_plan(pos.take_profits, (pos.remaining_volume,))
             ordered_plan = sorted(plan, key=lambda item: int(item["index"]))
+            be_attempted = False
 
             for pos_idx, entry in enumerate(ordered_plan):
                 if pos.status == PositionStatus.CLOSED or pos.remaining_volume <= 1e-9:
@@ -229,6 +232,7 @@ class PositionManager:
                     events.append(self._record_gateway_error(pos, "TP_CLOSE_FAILED", exc, tp_index=tp_idx))
                     continue
                 if not res.success:
+                    events.append(self._record_broker_rejection(pos, "TP_CLOSE_FAILED", res, tp_index=tp_idx))
                     continue
 
                 actual_closed = float(res.volume) if (res.volume is not None and res.volume > 0) else close_vol
@@ -266,17 +270,19 @@ class PositionManager:
                     and not pos.breakeven_moved
                     and pos.remaining_volume > 1e-9
                 ):
+                    be_attempted = True
                     be_event, be_err = self._move_to_breakeven(pos, gw, sym_info, event_type="AUTO_BREAKEVEN")
                     if be_event is not None:
                         pos = self._refresh(pos)
                         events.append(be_event)
                     elif be_err is not None:
-                        events.append(self._record_gateway_error(pos, "AUTO_BREAKEVEN_FAILED", be_err))
+                        events.append(self._record_failure(pos, "AUTO_BREAKEVEN_FAILED", be_err))
 
             # 3) Standalone auto-BE trigger (handles min-lot consolidated positions like 0.01 targeting TP3)
             if (
                 pos.status != PositionStatus.CLOSED
                 and not pos.breakeven_moved
+                and not be_attempted
                 and pos.remaining_volume > 1e-9
                 and 0 <= self.rules.breakeven_after_tp_index < len(pos.take_profits)
             ):
@@ -286,7 +292,7 @@ class PositionManager:
                     if be_event is not None:
                         events.append(be_event)
                     elif be_err is not None:
-                        events.append(self._record_gateway_error(pos, "AUTO_BREAKEVEN_FAILED", be_err))
+                        events.append(self._record_failure(pos, "AUTO_BREAKEVEN_FAILED", be_err))
 
         for gw in sync_gateways:
             gw.sync_equity()
@@ -381,6 +387,12 @@ class PositionManager:
         """Execute a dashboard manual action against a specific position ID."""
         act = action if isinstance(action, ManagementAction) else ManagementAction(str(action).upper().strip())
         if act == ManagementAction.REMOVE_SL and not self.rules.allow_remove_sl:
+            self.storage.add_audit(
+                "WARNING",
+                "execution",
+                "Blocked manual REMOVE_SL action.",
+                {"position_id": position_id},
+            )
             return {
                 "applied": False,
                 "action": act.value,
@@ -409,6 +421,42 @@ class PositionManager:
         if pos.mode in self.allowed_modes:
             return self.gateway
         return None
+
+    def _record_broker_rejection(
+        self,
+        pos: PositionRecord,
+        event_type: str,
+        res: OrderExecutionResult,
+        *,
+        tp_index: int | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "ticket": pos.ticket,
+            "retcode": res.retcode,
+            "comment": res.comment,
+        }
+        if tp_index is not None:
+            payload["tp_index"] = tp_index
+        self.storage.add_audit(
+            "WARNING",
+            "position_manager",
+            f"Broker rejected {event_type} on ticket {pos.ticket} (retcode={res.retcode}): {res.comment}",
+            {"position_id": pos.id, **payload},
+        )
+        self.storage.record_position_event(pos.id, pos.signal_id, event_type, payload)
+        return {"position_id": pos.id, "ticket": pos.ticket, "event_type": event_type, **payload}
+
+    def _record_failure(
+        self,
+        pos: PositionRecord,
+        event_type: str,
+        failure: MT5ConnectionError | OrderExecutionResult,
+        *,
+        tp_index: int | None = None,
+    ) -> dict[str, Any]:
+        if isinstance(failure, OrderExecutionResult):
+            return self._record_broker_rejection(pos, event_type, failure, tp_index=tp_index)
+        return self._record_gateway_error(pos, event_type, failure, tp_index=tp_index)
 
     def _record_gateway_error(
         self,
@@ -511,7 +559,7 @@ class PositionManager:
         sym_info = self._symbol_info(pos, gw)
         if action == ManagementAction.MOVE_SL_BREAKEVEN:
             event, err = self._move_to_breakeven(pos, gw, sym_info, event_type="MOVE_SL_BREAKEVEN")
-            if err is not None:
+            if isinstance(err, MT5ConnectionError):
                 self._record_gateway_error(pos, "BREAKEVEN_FAILED", err)
                 return {
                     "applied": False,
@@ -520,6 +568,9 @@ class PositionManager:
                     "reason": DecisionReason.MT5_EXECUTION_FAILED.value,
                     "error": str(err),
                 }
+            if isinstance(err, OrderExecutionResult):
+                self._record_broker_rejection(pos, "BREAKEVEN_FAILED", err)
+                return {"applied": False, "action": action.value, "position_id": pos.id, "reason": err.comment or "MODIFY_FAILED"}
             if event is None:
                 return {"applied": False, "action": action.value, "position_id": pos.id, "reason": "MODIFY_FAILED"}
             return {"applied": True, "action": action.value, "position_id": pos.id, "ticket": pos.ticket, "reason": "OK", "event": event}
@@ -527,7 +578,7 @@ class PositionManager:
         if action == ManagementAction.CLOSE_FULL:
             exit_px = self._close_side_price(pos, gw, sym_info)
             event, err = self._close_full_position(pos, gw, sym_info, exit_px, event_type="CLOSE_FULL")
-            if err is not None:
+            if isinstance(err, MT5ConnectionError):
                 self._record_gateway_error(pos, "CLOSE_FAILED", err)
                 return {
                     "applied": False,
@@ -536,6 +587,9 @@ class PositionManager:
                     "reason": DecisionReason.MT5_EXECUTION_FAILED.value,
                     "error": str(err),
                 }
+            if isinstance(err, OrderExecutionResult):
+                self._record_broker_rejection(pos, "CLOSE_FAILED", err)
+                return {"applied": False, "action": action.value, "position_id": pos.id, "reason": err.comment or "CLOSE_FAILED"}
             if event is None:
                 return {"applied": False, "action": action.value, "position_id": pos.id, "reason": "CLOSE_FAILED"}
             return {"applied": True, "action": action.value, "position_id": pos.id, "ticket": pos.ticket, "reason": "OK", "event": event}
@@ -553,7 +607,7 @@ class PositionManager:
             exit_px = self._close_side_price(pos, gw, sym_info)
             if vol >= pos.remaining_volume - 1e-9:
                 event, err = self._close_full_position(pos, gw, sym_info, exit_px, event_type="CLOSE_FULL")
-                if err is not None:
+                if isinstance(err, MT5ConnectionError):
                     self._record_gateway_error(pos, "CLOSE_FAILED", err)
                     return {
                         "applied": False,
@@ -562,6 +616,9 @@ class PositionManager:
                         "reason": DecisionReason.MT5_EXECUTION_FAILED.value,
                         "error": str(err),
                     }
+                if isinstance(err, OrderExecutionResult):
+                    self._record_broker_rejection(pos, "CLOSE_FAILED", err)
+                    return {"applied": False, "action": action.value, "position_id": pos.id, "reason": err.comment or "CLOSE_FAILED"}
                 if event is None:
                     return {"applied": False, "action": action.value, "position_id": pos.id, "reason": "CLOSE_FAILED"}
                 return {"applied": True, "action": action.value, "position_id": pos.id, "ticket": pos.ticket, "reason": "OK", "event": event}
@@ -579,6 +636,7 @@ class PositionManager:
                     "error": str(exc),
                 }
             if not res.success:
+                self._record_broker_rejection(pos, "CLOSE_PARTIAL_FAILED", res)
                 return {"applied": False, "action": action.value, "position_id": pos.id, "reason": res.comment or "CLOSE_FAILED"}
 
             actual_closed = float(res.volume) if (res.volume is not None and res.volume > 0) else vol
@@ -613,7 +671,24 @@ class PositionManager:
         if action == ManagementAction.MODIFY_SL:
             if price is None:
                 return {"applied": False, "action": action.value, "position_id": pos.id, "reason": "MISSING_PRICE"}
+            if isinstance(price, bool) or not isinstance(price, (int, float)) or not math.isfinite(price) or price < 0:
+                return {"applied": False, "action": action.value, "position_id": pos.id, "reason": "INVALID_PRICE"}
+            if price == 0 and not self.rules.allow_remove_sl:
+                self.storage.add_audit(
+                    "WARNING",
+                    "execution",
+                    f"Blocked MODIFY_SL to 0 (REMOVE_SL) on ticket {pos.ticket}.",
+                    {"position_id": pos.id, "ticket": pos.ticket, "source": source},
+                )
+                return {
+                    "applied": False,
+                    "action": action.value,
+                    "position_id": pos.id,
+                    "reason": DecisionReason.REMOVE_SL_FORBIDDEN.value,
+                }
             new_sl = round_price(price, sym_info.digits)
+            if price > 0 and new_sl <= 0:
+                return {"applied": False, "action": action.value, "position_id": pos.id, "reason": "INVALID_PRICE"}
             try:
                 res = gw.modify_position(pos.ticket, new_sl, None)
             except MT5ConnectionError as exc:
@@ -626,6 +701,7 @@ class PositionManager:
                     "error": str(exc),
                 }
             if not res.success:
+                self._record_broker_rejection(pos, "MODIFY_SL_FAILED", res)
                 return {"applied": False, "action": action.value, "position_id": pos.id, "reason": res.comment or "MODIFY_FAILED"}
             pos = self._refresh(pos)
             pos = self.storage.update_position(replace(pos, stop_loss=new_sl))
@@ -643,7 +719,11 @@ class PositionManager:
         if action == ManagementAction.MODIFY_TP:
             if price is None:
                 return {"applied": False, "action": action.value, "position_id": pos.id, "reason": "MISSING_PRICE"}
+            if isinstance(price, bool) or not isinstance(price, (int, float)) or not math.isfinite(price) or price <= 0:
+                return {"applied": False, "action": action.value, "position_id": pos.id, "reason": "INVALID_PRICE"}
             new_tp = round_price(price, sym_info.digits)
+            if new_tp <= 0:
+                return {"applied": False, "action": action.value, "position_id": pos.id, "reason": "INVALID_PRICE"}
             try:
                 res = gw.modify_position(pos.ticket, None, new_tp)
             except MT5ConnectionError as exc:
@@ -656,6 +736,7 @@ class PositionManager:
                     "error": str(exc),
                 }
             if not res.success:
+                self._record_broker_rejection(pos, "MODIFY_TP_FAILED", res)
                 return {"applied": False, "action": action.value, "position_id": pos.id, "reason": res.comment or "MODIFY_FAILED"}
             pos = self._refresh(pos)
             new_tps = (new_tp,) if len(pos.take_profits) <= 1 else (*pos.take_profits[:-1], new_tp)
@@ -689,6 +770,7 @@ class PositionManager:
                     "error": str(exc),
                 }
             if not res.success:
+                self._record_broker_rejection(pos, "REMOVE_SL_FAILED", res)
                 return {"applied": False, "action": action.value, "position_id": pos.id, "reason": res.comment or "MODIFY_FAILED"}
             pos = self._refresh(pos)
             pos = self.storage.update_position(replace(pos, stop_loss=0.0))
@@ -712,7 +794,7 @@ class PositionManager:
         sym_info: BrokerSymbolInfo,
         *,
         event_type: str,
-    ) -> tuple[dict[str, Any] | None, MT5ConnectionError | None]:
+    ) -> tuple[dict[str, Any] | None, MT5ConnectionError | OrderExecutionResult | None]:
         offset = float(self.rules.breakeven_offset_price)
         be_sl = (pos.open_price + offset) if pos.direction == Direction.BUY else (pos.open_price - offset)
         be_sl = round_price(be_sl, sym_info.digits)
@@ -721,7 +803,7 @@ class PositionManager:
         except MT5ConnectionError as exc:
             return None, exc
         if not res.success:
-            return None, None
+            return None, res
         pos = self._refresh(pos)
         updated = self.storage.update_position(
             replace(pos, stop_loss=be_sl, breakeven_moved=True, status=PositionStatus.BREAKEVEN)
@@ -740,14 +822,14 @@ class PositionManager:
         exit_price: float,
         *,
         event_type: str,
-    ) -> tuple[dict[str, Any] | None, MT5ConnectionError | None]:
+    ) -> tuple[dict[str, Any] | None, MT5ConnectionError | OrderExecutionResult | None]:
         before_rem = pos.remaining_volume
         try:
             res = gw.close_position(pos.ticket, volume=before_rem, exit_price=exit_price)
         except MT5ConnectionError as exc:
             return None, exc
         if not res.success:
-            return None, None
+            return None, res
         actual_closed = float(res.volume) if (res.volume is not None and res.volume > 0) else before_rem
         partially_filled = actual_closed < before_rem - 1e-9
         fill_price = res.price if res.price is not None else exit_price

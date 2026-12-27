@@ -624,3 +624,36 @@ def test_postgres_schema_mirrors_v2_tables() -> None:
     signals_block = sql.split("CREATE TABLE normalized_signals (", 1)[1].split(");", 1)[0]
     assert "provider_id TEXT NOT NULL," in signals_block
     assert "REFERENCES providers(id)" not in signals_block
+
+
+def test_export_signals_csv_escapes_formula_injection(tmp_path: Path) -> None:
+    import csv
+    import io
+
+    with Storage(tmp_path / "csv.db") as store:
+        evil = '=HYPERLINK("http://evil")\nBUY GOLD 3374\nSL 3365\nTP 3385'
+        sig = replace(_make_signal(provider_id="+evil-provider"), raw_text=evil)
+        dec = TradeDecision(DecisionAction.ENTER, DecisionReason.OK, sig.fingerprint(), 3374.0, 1.22)
+        store.record_analysis(sig, ValidationResult(True), dec)
+        csv_text = store.export_signals_csv()
+        reader = csv.DictReader(io.StringIO(csv_text))
+        rows = list(reader)
+        assert len(rows) == 1
+        assert rows[0]["raw_text"].startswith("'=HYPERLINK(")
+        assert rows[0]["provider_id"] == "'+evil-provider"
+
+
+def test_find_provider_by_chat_ref_normalization(tmp_path: Path) -> None:
+    with Storage(tmp_path / "chatref.db") as store:
+        store.upsert_provider(
+            ProviderProfile(id="vip-num", name="VIP Num", chat_ref="-100999888", enabled=False)
+        )
+        store.upsert_provider(
+            ProviderProfile(id="vip-at", name="VIP At", chat_ref="@GoldDeskVIP", enabled=True)
+        )
+        assert store.find_provider_by_chat_ref(-100999888).id == "vip-num"
+        assert store.find_provider_by_chat_ref("-100999888").id == "vip-num"
+        assert store.find_provider_by_chat_ref("golddeskvip").id == "vip-at"
+        assert store.find_provider_by_chat_ref("@GOLDDESKVIP").id == "vip-at"
+        assert store.find_provider_by_chat_ref("") is None
+        assert store.find_provider_by_chat_ref(None) is None

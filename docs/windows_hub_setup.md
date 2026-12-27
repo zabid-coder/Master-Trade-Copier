@@ -58,6 +58,8 @@ This runs one unified process (`trade_copier.launcher` or packaged `Master Trade
 - Optional live Telegram listener (`--with-telegram`)
 - Institutional Dark Terminal PWA with real-time SSE (`/api/events`)
 
+> **Safe ingestion default:** Both `--with-telegram` and `scripts\run_telegram_monitor.py` ingest live Telegram messages in safe review/dry-run mode (`execute=False` by default) — logging, validating, and persisting signals to the dashboard without auto-sending broker orders.
+
 Useful switches:
 - `-NoTelegram`: Start in local/simulation mode without starting the Telethon listener.
 - `-OpenBrowser`: Open `http://127.0.0.1:8787` automatically on launch.

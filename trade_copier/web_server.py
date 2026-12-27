@@ -2,12 +2,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import queue
 import re
 import sys
 import threading
 import time
-from dataclasses import replace
 from datetime import datetime, timezone
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -17,15 +17,13 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from . import __version__
 from .auth import DEFAULT_SESSION_TTL_SECONDS, SESSION_COOKIE_NAME
-from .config import PositionManagementRules, RiskRules, SessionRules, TradeRules
-from .hub import TradingHub, jsonable
+from .hub import TradingHub, jsonable, normalize_allowed_symbols
 from .models import (
     AccountSnapshot,
     HubMode,
     ManagementAction,
     MarketTick,
     ProviderProfile,
-    SymbolSpec,
 )
 from .mt5_adapter import MT5ConnectionError
 
@@ -70,19 +68,30 @@ def _number(payload: dict[str, Any], key: str, default: float) -> float:
     raw = payload.get(key, default)
     if raw is None or raw == "":
         return float(default)
+    if isinstance(raw, bool):
+        raise ValueError(f"{key} must be a number")
     try:
-        return float(raw)
+        value = float(raw)
     except (TypeError, ValueError) as exc:
         raise ValueError(f"{key} must be a number") from exc
+    if not math.isfinite(value):
+        raise ValueError(f"{key} must be a finite number")
+    return value
 
 
 def _opt_number(payload: dict[str, Any], key: str) -> float | None:
     if key not in payload or payload[key] is None or payload[key] == "":
         return None
+    raw = payload[key]
+    if isinstance(raw, bool):
+        raise ValueError(f"{key} must be a number")
     try:
-        return float(payload[key])
+        value = float(raw)
     except (TypeError, ValueError) as exc:
         raise ValueError(f"{key} must be a number") from exc
+    if not math.isfinite(value):
+        raise ValueError(f"{key} must be a finite number")
+    return value
 
 
 def _int_query(params: dict[str, list[str]], key: str, default: int, *, minimum: int = 1, maximum: int = 5000) -> int:
@@ -437,7 +446,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
             "daily_starting_equity",
         )
         account_override: AccountSnapshot | None = None
-        if any(key in payload for key in acct_keys):
+        if (
+            not execute
+            and self.hub.execution.current_mode() == HubMode.SIMULATION
+            and any(key in payload for key in acct_keys)
+        ):
             base = self.hub.account_snapshot()
             balance = _number(payload, "balance", base.balance or 10_000.0)
             equity = _number(payload, "equity", base.equity or balance)
@@ -509,8 +522,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         multiplier = _number(payload, "risk_multiplier", 1.0)
         if multiplier <= 0:
             raise ValueError("risk_multiplier must be positive")
-        allowed_raw = payload.get("allowed_symbols") or []
-        allowed = tuple(str(s).upper().strip() for s in allowed_raw if str(s).strip())
+        allowed = normalize_allowed_symbols(payload.get("allowed_symbols"))
         provider = ProviderProfile(
             id=pid,
             name=name,
@@ -519,87 +531,30 @@ class DashboardHandler(BaseHTTPRequestHandler):
             risk_multiplier=multiplier,
             allowed_symbols=allowed,
         )
-        saved = self.hub.storage.upsert_provider(provider)
-        self.hub.storage.add_audit("INFO", "provider", f"Upserted provider '{saved.id}'.", saved.to_dict())
-        self.hub.event_bus.publish("status", {"provider_id": saved.id})
+        saved = self.hub.upsert_provider(provider)
         self._send_json({"provider": saved.to_dict()}, HTTPStatus.CREATED)
 
     def _handle_update_provider(self, provider_id: str, payload: dict[str, Any]) -> None:
-        existing = self.hub.storage.get_provider(provider_id)
-        if existing is None:
-            raise LookupError(f"Provider '{provider_id}' not found")
-        multiplier = (
-            _number(payload, "risk_multiplier", existing.risk_multiplier)
-            if "risk_multiplier" in payload
-            else existing.risk_multiplier
-        )
-        if multiplier <= 0:
-            raise ValueError("risk_multiplier must be positive")
-        allowed = existing.allowed_symbols
-        if "allowed_symbols" in payload:
-            raw_allowed = payload.get("allowed_symbols") or []
-            allowed = tuple(str(s).upper().strip() for s in raw_allowed if str(s).strip())
-        updated = replace(
-            existing,
-            name=str(payload["name"]).strip() if "name" in payload else existing.name,
-            chat_ref=str(payload["chat_ref"]).strip() if "chat_ref" in payload else existing.chat_ref,
-            enabled=bool(payload["enabled"]) if "enabled" in payload else existing.enabled,
-            risk_multiplier=multiplier,
-            allowed_symbols=allowed,
-        )
-        saved = self.hub.storage.upsert_provider(updated)
-        self.hub.storage.add_audit("INFO", "provider", f"Updated provider '{saved.id}'.", saved.to_dict())
-        self.hub.event_bus.publish("status", {"provider_id": saved.id})
+        saved = self.hub.update_provider(provider_id, payload)
         self._send_json({"provider": saved.to_dict()})
 
     def _handle_delete_provider(self, provider_id: str) -> None:
-        deleted = self.hub.storage.delete_provider(provider_id)
+        deleted = self.hub.delete_provider(provider_id)
         if not deleted:
             raise LookupError(f"Provider '{provider_id}' not found")
-        self.hub.storage.add_audit("INFO", "provider", f"Deleted provider '{provider_id}'.")
-        self.hub.event_bus.publish("status", {"deleted_provider_id": provider_id})
         self._send_json({"deleted": True, "id": provider_id})
 
     def _handle_symbol_suffix(self, payload: dict[str, Any]) -> None:
         suffix = str(payload.get("suffix", payload.get("broker_suffix", ""))).strip()
-        symbols = self.hub.storage.apply_broker_suffix(suffix)
-        self.hub.storage.add_audit("INFO", "symbol", f"Applied global broker suffix '{suffix}'.")
-        self.hub.event_bus.publish("status", {"broker_suffix": suffix})
+        symbols = self.hub.apply_broker_suffix(suffix)
         self._send_json({"broker_suffix": suffix, "symbols": [s.to_dict() for s in symbols]})
 
     def _handle_update_symbol(self, canonical: str, payload: dict[str, Any]) -> None:
-        existing = self.hub.storage.get_symbol(canonical)
-        merged = existing.to_dict() if existing is not None else {"canonical_symbol": canonical}
-        merged.update(payload)
-        merged["canonical_symbol"] = canonical
-        spec = SymbolSpec.from_dict(merged)
-        saved = self.hub.storage.upsert_symbol(spec)
-        self.hub.storage.add_audit("INFO", "symbol", f"Updated symbol mapping for {canonical}.", saved.to_dict())
-        self.hub.event_bus.publish("status", {"symbol": canonical})
+        saved = self.hub.update_symbol(canonical, payload)
         self._send_json({"symbol": saved.to_dict()})
 
     def _handle_update_settings(self, payload: dict[str, Any]) -> None:
-        current = self.hub.storage.load_settings()
-        trade_data = {**current.trade_rules.to_dict(), **(payload.get("trade_rules") or {})}
-        risk_data = {**current.risk_rules.to_dict(), **(payload.get("risk_rules") or {})}
-        pos_data = {**current.position_rules.to_dict(), **(payload.get("position_rules") or {})}
-        session_data = {**current.session_rules.to_dict(), **(payload.get("session_rules") or {})}
-        updated = replace(
-            current,
-            broker_suffix=str(payload["broker_suffix"]).strip() if "broker_suffix" in payload else current.broker_suffix,
-            persist_live_mode=bool(payload["persist_live_mode"])
-            if "persist_live_mode" in payload
-            else current.persist_live_mode,
-            trade_rules=TradeRules.from_dict(trade_data),
-            risk_rules=RiskRules.from_dict(risk_data),
-            position_rules=PositionManagementRules.from_dict(pos_data),
-            session_rules=SessionRules.from_dict(session_data),
-        )
-        self.hub.storage.save_settings(updated)
-        if "broker_suffix" in payload:
-            self.hub.storage.apply_broker_suffix(updated.broker_suffix)
-        self.hub.storage.add_audit("INFO", "settings", "Updated hub settings.")
-        self.hub.event_bus.publish("status", {"settings_updated": True})
+        updated = self.hub.update_settings(payload)
         self._send_json(updated.to_dict())
 
     def _handle_reset_paper(self, payload: dict[str, Any]) -> None:
@@ -613,8 +568,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if not raw_mode:
             raise ValueError("mode is required")
         confirm_phrase = payload.get("confirm_phrase")
-        mode = self.hub.execution.set_mode(HubMode(raw_mode), confirm_phrase=confirm_phrase)
-        self.hub.event_bus.publish("status", {"mode": mode.value})
+        mode = self.hub.set_mode(HubMode(raw_mode), confirm_phrase=confirm_phrase)
         self._send_json({"mode": mode.value})
 
     def _handle_kill_switch(self, payload: dict[str, Any]) -> None:

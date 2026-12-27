@@ -30,6 +30,7 @@ def test_launcher_smoke_test_cli() -> None:
 def test_packaging_and_release_metadata() -> None:
     pyproject = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
     assert "[build-system]" in pyproject
+    assert 'requires = ["setuptools>=77"]' in pyproject
     assert 'build-backend = "setuptools.build_meta"' in pyproject
     assert 'version = "2.0.0"' in pyproject
     assert 'license = "MIT"' in pyproject

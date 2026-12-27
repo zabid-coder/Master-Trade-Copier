@@ -768,3 +768,173 @@ def test_csp_style_src_is_strict_self(tmp_path: Path) -> None:
         assert "'unsafe-inline'" not in headers["content-security-policy"]
     finally:
         _stop_test_server(hub, server)
+
+
+def test_analyze_execute_ignores_spoofed_account_override(tmp_path: Path) -> None:
+    from trade_copier.models import AccountSnapshot
+
+    hub, server, base, _ = _start_test_server(tmp_path)
+    try:
+        code, res, _ = _http_json(
+            f"{base}/api/analyze",
+            method="POST",
+            body={
+                "raw_text": "BUY GOLD 3372 - 3375\nSL 3365\nTP1 3385\nTP2 3395",
+                "provider_id": "gold-desk",
+                "bid": 3373.8,
+                "ask": 3374.0,
+                "balance": 999_999_999,
+                "equity": 999_999_999,
+                "execute": True,
+            },
+        )
+        assert code == 200
+        vol_plan = res["decision"]["volume_plan"]
+        # 0.5% of $10,000 paper account = $50 (NOT $5,000,000!)
+        assert vol_plan["requested_risk_amount"] == 50.0
+        assert vol_plan["volume"] <= 0.10
+
+        # Direct hub call with execute=True must also ignore account_override
+        res2 = hub.process_incoming_message(
+            "BUY EURUSD 1.0850\nSL 1.0800\nTP1 1.0950",
+            provider_id="gold-desk",
+            bid=1.0849,
+            ask=1.0850,
+            execute=True,
+            account_override=AccountSnapshot(balance=500_000_000, equity=500_000_000),
+        )
+        assert res2["decision"]["volume_plan"]["requested_risk_amount"] == 50.0
+    finally:
+        _stop_test_server(hub, server)
+
+
+def test_analyze_tick_symbol_mismatch_returns_skip_without_caching(tmp_path: Path) -> None:
+    hub, server, base, _ = _start_test_server(tmp_path)
+    try:
+        code, res, _ = _http_json(
+            f"{base}/api/analyze",
+            method="POST",
+            body={
+                "raw_text": "BUY NOW EURUSD\nSL 1.0800\nTP1 1.0950",
+                "symbol": "XAUUSD",
+                "bid": 3373.8,
+                "ask": 3374.0,
+                "execute": True,
+            },
+        )
+        assert code == 200
+        assert res["decision"]["action"] == "SKIP"
+        assert res["decision"]["reason"] == "INVALID_SIGNAL"
+        assert any("TICK_SYMBOL_MISMATCH" in note for note in res["decision"]["notes"])
+        assert res["signal"]["entry"] is None
+        assert res["executions"] == []
+        # Must NOT cache a mismatched tick inside paper_gateway
+        assert not hub.paper_gateway._ticks
+    finally:
+        _stop_test_server(hub, server)
+
+
+def test_provider_chat_ref_fallback_blocks_disabled_provider(tmp_path: Path) -> None:
+    hub, server, base, _ = _start_test_server(tmp_path)
+    try:
+        code, _, _ = _http_json(
+            f"{base}/api/providers",
+            method="POST",
+            body={
+                "id": "vip-gold",
+                "name": "VIP Gold",
+                "chat_ref": "-100999888",
+                "enabled": False,
+                "risk_multiplier": 1.0,
+            },
+        )
+        assert code == 201
+
+        res = hub.process_incoming_message(
+            "BUY GOLD 3372 - 3375\nSL 3365\nTP1 3385",
+            provider_id="-100999888",
+            telegram_chat_id=-100999888,
+            bid=3373.8,
+            ask=3374.0,
+        )
+        assert res["decision"]["action"] == "SKIP"
+        assert res["decision"]["reason"] == "PROVIDER_DISABLED"
+    finally:
+        _stop_test_server(hub, server)
+
+
+def test_settings_symbol_and_provider_validation_returns_400(tmp_path: Path) -> None:
+    hub, server, base, _ = _start_test_server(tmp_path)
+    try:
+        bad_settings_payloads = [
+            {"risk_rules": {"max_overall_drawdown_percent": 0}},
+            {"risk_rules": {"risk_per_trade_percent": 150}},
+            {"risk_rules": {"max_positions": 0}},
+            {"risk_rules": "bad"},
+            {"trade_rules": {"min_executable_rr": 0}},
+            {"trade_rules": {"min_parser_confidence": 1.5}},
+            {"trade_rules": {"signal_expiration_minutes": 0}},
+            {"trade_rules": {"entry_tolerance_price": -1}},
+            {"trade_rules": {"max_spread_price": -0.1}},
+        ]
+        for payload in bad_settings_payloads:
+            code, body, _ = _http_json(f"{base}/api/settings", method="PUT", body=payload)
+            assert code == 400, f"Expected 400 for {payload}, got {code}: {body}"
+
+        bad_symbol_payloads = [
+            {"tick_size": 0},
+            {"tick_value": -1},
+            {"volume_min": 0.1, "volume_max": 0.05},
+            {"volume_step": 0},
+            {"max_spread": -1},
+            {"digits": -1},
+        ]
+        for payload in bad_symbol_payloads:
+            code, body, _ = _http_json(f"{base}/api/symbols/XAUUSD", method="PUT", body=payload)
+            assert code == 400, f"Expected 400 for {payload}, got {code}: {body}"
+
+        # String allowed_symbols splits cleanly on commas instead of char-by-char
+        code, prov_res, _ = _http_json(
+            f"{base}/api/providers",
+            method="POST",
+            body={
+                "id": "fx-csv",
+                "name": "FX CSV",
+                "allowed_symbols": " eurusd , gbpusd ",
+            },
+        )
+        assert code == 201
+        assert prov_res["provider"]["allowed_symbols"] == ["EURUSD", "GBPUSD"]
+
+        # Non-list, non-string allowed_symbols returns 400
+        code, _, _ = _http_json(
+            f"{base}/api/providers",
+            method="POST",
+            body={"id": "bad-prov", "name": "Bad", "allowed_symbols": 12345},
+        )
+        assert code == 400
+    finally:
+        _stop_test_server(hub, server)
+
+
+def test_hub_locked_mutation_methods(tmp_path: Path) -> None:
+    from trade_copier.models import ProviderProfile, SymbolSpec
+
+    hub = TradingHub(db_path=tmp_path / "locked.db")
+    try:
+        assert hub.set_mode(HubMode.SIMULATION) == HubMode.SIMULATION
+        updated = hub.update_settings({"broker_suffix": "m", "risk_rules": {"risk_per_trade_percent": 0.75}})
+        assert updated.broker_suffix == "m"
+        assert updated.risk_rules.risk_per_trade_percent == 0.75
+
+        prov = hub.upsert_provider(ProviderProfile(id="desk-2", name="Desk 2", chat_ref="@DeskTwo"))
+        assert prov.id == "desk-2"
+        assert hub.delete_provider("desk-2") is True
+        assert hub.delete_provider("desk-2") is False
+
+        spec = hub.upsert_symbol(SymbolSpec(canonical_symbol="XAUUSD", broker_symbol="GOLD.pro", max_spread=1.0, entry_tolerance=1.0, max_wait_deviation=8.0, digits=2, point=0.01, tick_size=0.01, tick_value=1.0))
+        assert spec.broker_symbol == "GOLD.pro"
+        symbols = hub.apply_broker_suffix(".raw")
+        assert any(s.canonical_symbol == "EURUSD" and s.broker_symbol == "EURUSD.raw" for s in symbols)
+    finally:
+        hub.stop()

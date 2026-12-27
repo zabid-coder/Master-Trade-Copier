@@ -48,6 +48,8 @@ python3 -m trade_copier.launcher --host 127.0.0.1 --port 8787 --db ./my-hub.db -
 python3 -m trade_copier.launcher --smoke-test
 ```
 
+> **Note:** Both `--with-telegram` and `scripts/run_telegram_monitor.py` ingest live Telegram messages in safe review/dry-run mode (`execute=False` by default) — logging, validating, and persisting signals to the dashboard without auto-sending broker orders.
+
 Install optional integrations only where needed:
 
 ```bash

@@ -75,6 +75,21 @@ class TradeCopierEngine:
             received_at=to_utc(received_at) if received_at is not None else eval_now,
         )
         signal = self.parser.parse(raw_text, context)
+        tick_sym = (tick.symbol or "").upper().strip()
+        sig_sym = (signal.symbol or "").upper().strip()
+        if tick_sym and sig_sym:
+            broker_sym = (self.symbols.broker_symbol(sig_sym) or "").upper().strip()
+            if tick_sym not in {sig_sym, broker_sym}:
+                validation = self.validator.validate(signal)
+                return AnalysisResult(
+                    signal,
+                    validation,
+                    TradeDecision.skip(
+                        DecisionReason.INVALID_SIGNAL,
+                        signal,
+                        f"TICK_SYMBOL_MISMATCH:{tick.symbol}!={signal.symbol}",
+                    ),
+                )
         if signal.entry is None and signal.direction is not None:
             signal = self.parser.parse(raw_text, context, live_price=tick.executable_price(signal.direction))
 
@@ -102,7 +117,7 @@ class TradeCopierEngine:
                 )
             if provider.allowed_symbols:
                 allowed = {sym.upper().strip() for sym in provider.allowed_symbols if sym.strip()}
-                if (signal.symbol or "").upper() not in allowed:
+                if allowed and (signal.symbol or "").upper() not in allowed:
                     return AnalysisResult(
                         signal,
                         validation,

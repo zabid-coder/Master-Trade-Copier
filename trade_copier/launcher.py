@@ -272,9 +272,10 @@ def main(argv: list[str] | None = None) -> int:
     if should_open_browser:
         browser_timer = threading.Timer(0.6, lambda: webbrowser.open(url))
         browser_timer.daemon = True
-        browser_timer.start()
 
     try:
+        if browser_timer is not None:
+            browser_timer.start()
         server.serve_forever()
     except KeyboardInterrupt:
         print("\nShutting down Master Trade Copier...", flush=True)

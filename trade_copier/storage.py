@@ -248,6 +248,25 @@ def _json_loads(raw: str | None, fallback: Any) -> Any:
     return json.loads(raw)
 
 
+def _normalize_chat_ref(value: int | str | None) -> str:
+    if value is None:
+        return ""
+    text = str(value).strip().lower()
+    if text.startswith("@"):
+        text = text[1:].strip()
+    return text
+
+
+def _csv_safe(value: Any) -> Any:
+    if isinstance(value, str) and value:
+        stripped = value.lstrip(" ")
+        if value[0] in ("=", "+", "-", "@", "\t", "\r") or (
+            stripped and stripped[0] in ("=", "+", "-", "@", "\t", "\r")
+        ):
+            return "'" + value
+    return value
+
+
 def _resolve_signal_status(signal: NormalizedSignal, decision: TradeDecision) -> SignalStatus:
     if signal.status not in _DEFAULT_SIGNAL_STATUSES:
         return signal.status
@@ -567,6 +586,19 @@ class Storage:
             ).fetchone()
             return _row_to_provider(row) if row is not None else None
 
+    def find_provider_by_chat_ref(self, chat_ref: int | str | None) -> ProviderProfile | None:
+        target = _normalize_chat_ref(chat_ref)
+        if not target:
+            return None
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM providers WHERE chat_ref != '' ORDER BY created_at ASC, id ASC"
+            ).fetchall()
+            for row in rows:
+                if _normalize_chat_ref(row["chat_ref"]) == target:
+                    return _row_to_provider(row)
+            return None
+
     def upsert_provider(self, provider: ProviderProfile) -> ProviderProfile:
         with self._lock:
             existing = self._conn.execute(
@@ -849,28 +881,28 @@ class Storage:
                 [
                     row["id"],
                     row["received_at"],
-                    row["provider_id"],
-                    row["canonical_symbol"],
-                    row["broker_symbol"],
-                    row["direction"],
-                    row["entry_type"],
+                    _csv_safe(row["provider_id"]),
+                    _csv_safe(row["canonical_symbol"]),
+                    _csv_safe(row["broker_symbol"]),
+                    _csv_safe(row["direction"]),
+                    _csv_safe(row["entry_type"]),
                     row["entry_low"],
                     row["entry_high"],
                     row["stop_loss"],
                     ",".join(str(tp) for tp in row["take_profits"]),
                     row["parser_confidence"],
-                    row["status"],
-                    row["action"],
-                    row["reason"],
+                    _csv_safe(row["status"]),
+                    _csv_safe(row["action"]),
+                    _csv_safe(row["reason"]),
                     row["executable_price"],
                     row["effective_rr"],
                     row["spread"],
                     row["requested_risk_amount"],
                     row["calculated_volume"],
-                    ",".join(str(r) for r in row["rejection_reasons"]),
+                    _csv_safe(",".join(str(r) for r in row["rejection_reasons"])),
                     row["expires_at"],
-                    row["fingerprint"],
-                    row["raw_text"],
+                    _csv_safe(row["fingerprint"]),
+                    _csv_safe(row["raw_text"]),
                 ]
             )
         return buf.getvalue()

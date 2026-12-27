@@ -299,3 +299,26 @@ def test_orchestrator_applies_provider_multiplier_kill_switch_session_and_live_q
     assert dd_breach.decision.action == DecisionAction.SKIP
     assert dd_breach.decision.reason == DecisionReason.MAX_OVERALL_DRAWDOWN
     assert "AUTO_KILL_SWITCH_TRIGGERED" in dd_breach.decision.notes
+
+
+def test_orchestrator_skips_tick_symbol_mismatch_and_whitespace_allowed_symbols() -> None:
+    engine = TradeCopierEngine()
+    xau_tick = MarketTick("XAUUSD", bid=3373.8, ask=3374.0)
+    mismatch = engine.analyze_message(
+        "BUY NOW EURUSD\nSL 1.0800\nTP1 1.0950",
+        "fx_desk",
+        xau_tick,
+    )
+    assert mismatch.decision.action == DecisionAction.SKIP
+    assert mismatch.decision.reason == DecisionReason.INVALID_SIGNAL
+    assert any("TICK_SYMBOL_MISMATCH:XAUUSD!=EURUSD" in note for note in mismatch.decision.notes)
+    assert mismatch.signal.entry is None
+
+    # Whitespace-only allowed_symbols should not block all symbols
+    allowed_blank = engine.analyze_message(
+        "BUY GOLD 3372 - 3375\nSL 3365\nTP1 3390",
+        "ws_prov",
+        xau_tick,
+        provider=ProviderProfile(id="ws_prov", name="WS", enabled=True, allowed_symbols=("   ", "")),
+    )
+    assert allowed_blank.decision.action == DecisionAction.ENTER
