@@ -42,18 +42,22 @@ class SignalValidator:
         assert signal.entry is not None
         assert signal.stop_loss is not None
 
-        if signal.direction == Direction.BUY:
+        if signal.entry.low <= 0:
+            reasons.append("INVALID_ENTRY")
+        if signal.stop_loss <= 0:
+            reasons.append("INVALID_SL")
+        elif signal.direction == Direction.BUY:
             if signal.stop_loss >= signal.entry.low:
                 reasons.append("INVALID_SL")
-            invalid_tps = [tp for tp in signal.take_profits if tp <= signal.entry.high]
-            if invalid_tps:
-                reasons.append("INVALID_TP")
         else:
             if signal.stop_loss <= signal.entry.high:
                 reasons.append("INVALID_SL")
-            invalid_tps = [tp for tp in signal.take_profits if tp >= signal.entry.low]
-            if invalid_tps:
-                reasons.append("INVALID_TP")
+
+        if signal.direction == Direction.BUY:
+            invalid_tps = [tp for tp in signal.take_profits if tp <= 0 or tp <= signal.entry.high]
+        else:
+            invalid_tps = [tp for tp in signal.take_profits if tp <= 0 or tp >= signal.entry.low]
+        if invalid_tps:
+            reasons.append("INVALID_TP")
 
         return ValidationResult(not reasons, tuple(reasons))
-
