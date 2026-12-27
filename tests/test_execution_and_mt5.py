@@ -662,3 +662,264 @@ def test_paper_gateway_standalone_lifecycle(tmp_path: Path) -> None:
     assert acct.equity == pytest.approx(10100.0)
     assert store.get_setting_raw("paper_account")["peak_equity"] == pytest.approx(10100.0)
     store.close()
+
+
+# ----------------------------------------------------------------------
+# Reviewer regression tests (6 trading-safety fixes)
+# ----------------------------------------------------------------------
+def test_reply_linked_command_never_falls_back_to_unrelated_position_or_waiting(tmp_path: Path) -> None:
+    store = Storage(tmp_path / "mtc.db")
+    paper = PaperBrokerGateway(store)
+    exec_svc = ExecutionService(store, paper_gateway=paper)
+    pos_mgr = PositionManager(store, paper, PositionManagementRules())
+    sym = BrokerSymbolInfo("XAUUSD", "XAUUSD", 0.01, 0.01, 1.0, 0.01, 100.0, 0.01, 2)
+
+    # Open position A (msg 1001) and close it
+    sig_a = _gold_buy_signal(msg_id=1001)
+    dec_a = TradeDecision(
+        DecisionAction.ENTER, DecisionReason.OK, sig_a.fingerprint(), 3374.0, 1.22,
+        volume_plan=VolumePlan(0.05, 45.0, 45.0, 900.0),
+    )
+    sig_a_id = store.record_analysis(sig_a, ValidationResult(True), dec_a)
+    exec_svc.execute_entry(sig_a, dec_a, sym, PositionManagementRules(), signal_id=sig_a_id)
+    pos_a = store.list_positions()[0]
+    assert pos_mgr.manual_action(pos_a.id, ManagementAction.CLOSE_FULL)["applied"] is True
+
+    # Open unrelated position B (msg 1002)
+    sig_b = _gold_buy_signal(msg_id=1002)
+    dec_b = TradeDecision(
+        DecisionAction.ENTER, DecisionReason.OK, sig_b.fingerprint(), 3374.0, 1.22,
+        volume_plan=VolumePlan(0.05, 45.0, 45.0, 900.0),
+    )
+    sig_b_id = store.record_analysis(sig_b, ValidationResult(True), dec_b)
+    exec_svc.execute_entry(sig_b, dec_b, sym, PositionManagementRules(), signal_id=sig_b_id)
+    pos_b = store.list_positions(open_only=True)[0]
+
+    # Replying "Close now" to already-closed msg 1001 must NOT touch position B
+    res = pos_mgr.apply_management_command(
+        ManagementCommand("vip", -100, 1003, ManagementAction.CLOSE_FULL, "Close now", parser_confidence=0.95),
+        reply_to_message_id=1001,
+        chat_id=-100,
+    )
+    assert res["applied"] is False
+    assert res["reason"] == "NO_MATCHING_OPEN_POSITION"
+    assert store.get_position(pos_b.id).status == PositionStatus.OPEN
+
+    # Replying "Cancel" to an unrelated msg ID must NOT cancel waiting signal C
+    wait_c = _gold_sell_signal(msg_id=2002)
+    wait_c_dec = TradeDecision(DecisionAction.WAIT, DecisionReason.WAITING_FOR_ENTRY, wait_c.fingerprint(), 3378.0, 1.2)
+    wait_c_id = store.record_analysis(wait_c, ValidationResult(True), wait_c_dec)
+    cancel_res = pos_mgr.apply_management_command(
+        ManagementCommand("vip", -100, 2003, ManagementAction.CANCEL_WAITING, "Cancel", parser_confidence=0.95),
+        reply_to_message_id=2001,
+        chat_id=-100,
+    )
+    assert cancel_res["applied"] is False
+    assert cancel_res["reason"] == "NO_MATCHING_WAITING_SIGNAL"
+    assert store.get_signal(wait_c_id)["status"] == SignalStatus.WAITING_ENTRY.value
+    store.close()
+
+
+def test_mt5_connection_error_during_auto_be_does_not_abort_other_positions(tmp_path: Path) -> None:
+    store = Storage(tmp_path / "mtc.db")
+    sym = BrokerSymbolInfo("XAUUSD", "XAUUSD", 0.01, 0.01, 1.0, 0.01, 100.0, 0.01, 2)
+
+    class FlakyGateway(MetaTrader5Gateway):
+        def modify_position(self, ticket: int, stop_loss: float | None, take_profit: float | None) -> Any:
+            if ticket == 70002:
+                raise MT5ConnectionError("MT5 IPC pipe broken")
+            return super().modify_position(ticket, stop_loss, take_profit)
+
+    fake = FakeMT5()
+    gw = FlakyGateway()
+    gw.connect(mt5_module=fake)
+    exec_svc = ExecutionService(store, PaperBrokerGateway(store), mt5_gateway=gw)
+    exec_svc.set_mode(HubMode.DEMO)
+    pos_mgr = PositionManager(store, gw, PositionManagementRules())
+
+    # Open two DEMO positions (tickets 70001 and 70002; list_positions returns DESC so 70002 is processed first)
+    sig1 = _gold_buy_signal(msg_id=1)
+    sig2 = _gold_buy_signal(msg_id=2)
+    dec1 = TradeDecision(
+        DecisionAction.ENTER, DecisionReason.OK, sig1.fingerprint(), 3374.0, 1.22,
+        volume_plan=VolumePlan(0.10, 90.0, 90.0, 900.0),
+    )
+    dec2 = TradeDecision(
+        DecisionAction.ENTER, DecisionReason.OK, sig2.fingerprint(), 3374.0, 1.22,
+        volume_plan=VolumePlan(0.10, 90.0, 90.0, 900.0),
+    )
+    exec_svc.execute_entry(sig1, dec1, sym, PositionManagementRules())
+    exec_svc.execute_entry(sig2, dec2, sym, PositionManagementRules())
+
+    # Tick hits TP1: ticket 70002 (first) fails auto-BE with MT5ConnectionError, ticket 70001 MUST still process & BE
+    events = pos_mgr.process_tick(MarketTick("XAUUSD", bid=3385.2, ask=3385.4))
+    assert any(e["ticket"] == 70002 and e["event_type"] == "AUTO_BREAKEVEN_FAILED" for e in events)
+    assert any(e["ticket"] == 70001 and e["event_type"] == "AUTO_BREAKEVEN" for e in events)
+    pos1 = store.get_position_by_ticket(70001)
+    assert pos1 is not None and pos1.breakeven_moved is True
+    assert any(log["category"] == "position_manager" and log["level"] == "ERROR" for log in store.list_audit_logs())
+
+    # Manual action on 70002 returns structured MT5_EXECUTION_FAILED
+    pos2 = store.get_position_by_ticket(70002)
+    manual_res = pos_mgr.manual_action(pos2.id, ManagementAction.MOVE_SL_BREAKEVEN)
+    assert manual_res["applied"] is False
+    assert manual_res["reason"] == DecisionReason.MT5_EXECUTION_FAILED.value
+    assert "IPC pipe broken" in manual_res["error"]
+    gw.shutdown()
+    store.close()
+
+
+def test_mixed_mode_positions_are_isolated_per_gateway(tmp_path: Path) -> None:
+    store = Storage(tmp_path / "mtc.db")
+    paper = PaperBrokerGateway(store)
+    fake = FakeMT5()
+    mt5_gw = MetaTrader5Gateway()
+    mt5_gw.connect(mt5_module=fake)
+    exec_svc = ExecutionService(store, paper_gateway=paper, mt5_gateway=mt5_gw)
+    sym = BrokerSymbolInfo("XAUUSD", "XAUUSD", 0.01, 0.01, 1.0, 0.01, 100.0, 0.01, 2)
+
+    # 1) Open SIMULATION position
+    sig_sim = _gold_buy_signal(msg_id=1)
+    dec_sim = TradeDecision(
+        DecisionAction.ENTER, DecisionReason.OK, sig_sim.fingerprint(), 3374.0, 1.22,
+        volume_plan=VolumePlan(0.10, 90.0, 90.0, 900.0),
+    )
+    exec_svc.execute_entry(sig_sim, dec_sim, sym, PositionManagementRules())
+    sim_pos = store.list_positions()[0]
+    assert sim_pos.mode == HubMode.SIMULATION
+
+    # 2) Switch to DEMO and open DEMO position
+    exec_svc.set_mode(HubMode.DEMO)
+    sig_demo = _gold_buy_signal(msg_id=2)
+    dec_demo = TradeDecision(
+        DecisionAction.ENTER, DecisionReason.OK, sig_demo.fingerprint(), 3374.0, 1.22,
+        volume_plan=VolumePlan(0.10, 90.0, 90.0, 900.0),
+    )
+    exec_svc.execute_entry(sig_demo, dec_demo, sym, PositionManagementRules())
+    demo_pos = store.get_position_by_ticket(70001)
+    assert demo_pos is not None and demo_pos.mode == HubMode.DEMO
+
+    # MT5 PositionManager MUST ignore SIMULATION position
+    mt5_mgr = PositionManager(store, mt5_gw, PositionManagementRules())
+    sent_before = len(fake.sent_requests)
+    mt5_events = mt5_mgr.process_tick(MarketTick("XAUUSD", bid=3385.2, ask=3385.4))
+    assert all(e["ticket"] != sim_pos.ticket for e in mt5_events)
+    assert all(req.get("position") != sim_pos.ticket for req in fake.sent_requests[sent_before:])
+    assert store.get_position(sim_pos.id).tp_hits == ()
+    assert mt5_mgr.manual_action(sim_pos.id, ManagementAction.CLOSE_FULL)["applied"] is False
+
+    # Paper PositionManager MUST ignore DEMO position
+    paper_mgr = PositionManager(store, paper, PositionManagementRules())
+    assert paper_mgr.manual_action(demo_pos.id, ManagementAction.CLOSE_FULL)["applied"] is False
+    assert store.get_position(demo_pos.id).status != PositionStatus.CLOSED
+
+    mt5_gw.shutdown()
+    store.close()
+
+
+def test_partial_fill_reconciles_broker_reported_volume(tmp_path: Path) -> None:
+    store = Storage(tmp_path / "mtc.db")
+    sym = BrokerSymbolInfo("XAUUSD", "XAUUSD", 0.01, 0.01, 1.0, 0.01, 100.0, 0.01, 2)
+
+    class PartialFillMT5(FakeMT5):
+        def order_send(self, request: dict[str, Any]) -> SimpleNamespace:
+            if request["action"] == self.TRADE_ACTION_DEAL and request.get("position"):
+                # Broker only fills half of requested partial close volume
+                filled = round(request["volume"] / 2, 2)
+                self.sent_requests.append(dict(request))
+                for pos in list(self.open_positions):
+                    if pos.ticket == request["position"]:
+                        pos.volume = round(pos.volume - filled, 8)
+                return SimpleNamespace(
+                    retcode=self.TRADE_RETCODE_DONE_PARTIAL,
+                    order=request["position"],
+                    deal=request["position"],
+                    price=request["price"],
+                    volume=filled,
+                    comment="partial fill",
+                )
+            return super().order_send(request)
+
+    fake = PartialFillMT5()
+    gw = MetaTrader5Gateway()
+    gw.connect(mt5_module=fake)
+    exec_svc = ExecutionService(store, PaperBrokerGateway(store), mt5_gateway=gw)
+    exec_svc.set_mode(HubMode.DEMO)
+    pos_mgr = PositionManager(store, gw, PositionManagementRules())
+
+    sig = _gold_buy_signal(msg_id=1)
+    dec = TradeDecision(
+        DecisionAction.ENTER, DecisionReason.OK, sig.fingerprint(), 3374.0, 1.22,
+        volume_plan=VolumePlan(0.10, 90.0, 90.0, 900.0),
+    )
+    exec_svc.execute_entry(sig, dec, sym, PositionManagementRules())
+
+    # TP1 requests closing 0.04, broker reports res.volume=0.02 -> SQLite remaining MUST be 0.08
+    events = pos_mgr.process_tick(MarketTick("XAUUSD", bid=3385.2, ask=3385.4))
+    tp_evt = next(e for e in events if e["event_type"] == "TP_PARTIAL_CLOSE")
+    assert tp_evt["closed_volume"] == 0.02
+    pos = store.get_position_by_ticket(70001)
+    assert pos is not None and pos.remaining_volume == 0.08
+    gw.shutdown()
+    store.close()
+
+
+def test_demo_execute_entry_handles_account_info_mt5_connection_error(tmp_path: Path) -> None:
+    store = Storage(tmp_path / "mtc.db")
+    sym = BrokerSymbolInfo("XAUUSD", "XAUUSD", 0.01, 0.01, 1.0, 0.01, 100.0, 0.01, 2)
+
+    class DisconnectOnEntryGateway(MetaTrader5Gateway):
+        def __init__(self) -> None:
+            super().__init__()
+            self.fail_account_info = False
+
+        def account_info(self) -> Any:
+            if self.fail_account_info:
+                raise MT5ConnectionError("Terminal disconnected")
+            return super().account_info()
+
+    fake = FakeMT5(trade_mode=FakeMT5.ACCOUNT_TRADE_MODE_DEMO)
+    gw = DisconnectOnEntryGateway()
+    gw.connect(mt5_module=fake)
+    exec_svc = ExecutionService(store, PaperBrokerGateway(store), mt5_gateway=gw)
+    assert exec_svc.set_mode(HubMode.DEMO) == HubMode.DEMO
+
+    gw.fail_account_info = True
+    sig = _gold_buy_signal(msg_id=1)
+    dec = TradeDecision(
+        DecisionAction.ENTER, DecisionReason.OK, sig.fingerprint(), 3374.0, 1.22,
+        volume_plan=VolumePlan(0.10, 90.0, 90.0, 900.0),
+    )
+    sig_id = store.record_analysis(sig, ValidationResult(True), dec)
+    results = exec_svc.execute_entry(sig, dec, sym, PositionManagementRules(), signal_id=sig_id)
+    assert len(results) == 1
+    assert results[0].success is False
+    assert "Terminal disconnected" in results[0].comment
+    assert store.get_signal(sig_id)["status"] == SignalStatus.EXECUTION_FAILED.value
+    assert fake.sent_requests == []
+    gw.shutdown()
+    store.close()
+
+
+def test_mt5_request_dict_validates_stops_level_on_closing_side() -> None:
+    # BUY spread=0.50 (bid=3373.50, ask=3374.00), stops_level=50 pts (min_dist=0.50)
+    # SL=3373.20 is 0.80 below ask (entry), but only 0.30 below bid (closing side) -> MUST be rejected!
+    fake = FakeMT5(stops_level=50, digits=2, point=0.01, bid=3373.50, ask=3374.00)
+    gw = MetaTrader5Gateway()
+    gw.connect(mt5_module=fake)
+
+    req_buy_bad = MarketOrderRequest("XAUUSD", Direction.BUY, 0.10, stop_loss=3373.20, take_profit=3385.0)
+    with pytest.raises(MT5ConnectionError, match="stops_level"):
+        gw.order_check(req_buy_bad)
+
+    # SELL closing side is ask (3374.00): SL=3374.30 is 0.80 above bid, only 0.30 above ask -> MUST be rejected!
+    req_sell_bad = MarketOrderRequest("XAUUSD", Direction.SELL, 0.10, stop_loss=3374.30, take_profit=3365.0)
+    with pytest.raises(MT5ConnectionError, match="stops_level"):
+        gw.order_check(req_sell_bad)
+
+    # BUY SL=3373.00 is exactly 0.50 below bid -> allowed, and body["price"] remains ask (3374.00)
+    req_buy_ok = MarketOrderRequest("XAUUSD", Direction.BUY, 0.10, stop_loss=3373.00, take_profit=3385.0)
+    res = gw.order_send(req_buy_ok)
+    assert res.success is True
+    assert fake.sent_requests[0]["price"] == 3374.00
+    gw.shutdown()

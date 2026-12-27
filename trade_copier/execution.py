@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import datetime, timezone
+from decimal import Decimal
 from typing import Any
 
 from .config import PositionManagementRules
@@ -190,37 +191,42 @@ class ExecutionService:
 
         try:
             gw = self.active_gateway(mode)
+            if mode == HubMode.DEMO:
+                info = gw.account_info()
+                if not info.is_demo:
+                    self.storage.add_audit(
+                        "ERROR",
+                        "safety",
+                        f"{DecisionReason.LIVE_ACCOUNT_BLOCKED.value}: Blocked DEMO execution on {info.trade_mode} account.",
+                        {"login": info.login, "server": info.server},
+                    )
+                    self._mark_signal_failed(signal_id)
+                    return [
+                        OrderExecutionResult(
+                            success=False,
+                            retcode=-1,
+                            comment=DecisionReason.LIVE_ACCOUNT_BLOCKED.value,
+                            broker_symbol=symbol_info.broker_symbol,
+                            mode=mode,
+                        )
+                    ]
         except MT5ConnectionError as exc:
+            self.storage.add_audit(
+                "ERROR",
+                "execution",
+                f"{DecisionReason.MT5_EXECUTION_FAILED.value}: {exc}",
+                {"mode": mode.value, "symbol": symbol_info.broker_symbol, "signal_id": signal_id},
+            )
             self._mark_signal_failed(signal_id)
             return [
                 OrderExecutionResult(
                     success=False,
                     retcode=-1,
-                    comment=str(exc),
+                    comment=f"{DecisionReason.MT5_EXECUTION_FAILED.value}: {exc}",
                     broker_symbol=symbol_info.broker_symbol,
                     mode=mode,
                 )
             ]
-
-        if mode == HubMode.DEMO:
-            info = gw.account_info()
-            if not info.is_demo:
-                self.storage.add_audit(
-                    "ERROR",
-                    "safety",
-                    f"{DecisionReason.LIVE_ACCOUNT_BLOCKED.value}: Blocked DEMO execution on {info.trade_mode} account.",
-                    {"login": info.login, "server": info.server},
-                )
-                self._mark_signal_failed(signal_id)
-                return [
-                    OrderExecutionResult(
-                        success=False,
-                        retcode=-1,
-                        comment=DecisionReason.LIVE_ACCOUNT_BLOCKED.value,
-                        broker_symbol=symbol_info.broker_symbol,
-                        mode=mode,
-                    )
-                ]
 
         total_volume = decision.volume_plan.volume
         tp_count = max(1, len(signal.take_profits))
@@ -272,11 +278,12 @@ class ExecutionService:
                         tp_plan=({"index": 0, "price": slice_tp, "volume": slice_vol},),
                     )
         else:
+            order_volume = float(sum((Decimal(str(s)) for s in slices), Decimal("0")))
             broker_tp = signal.take_profits[-1] if signal.take_profits else None
             req = MarketOrderRequest(
                 broker_symbol=symbol_info.broker_symbol,
                 direction=signal.direction,
-                volume=total_volume,
+                volume=order_volume,
                 stop_loss=signal.stop_loss,
                 take_profit=broker_tp,
                 requested_price=decision.executable_price,

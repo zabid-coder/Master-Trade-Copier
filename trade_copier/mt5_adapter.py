@@ -513,10 +513,11 @@ class MetaTrader5Gateway:
         filling_mode = select_filling_mode(int(getattr(info, "filling_mode", 0) or 0), mt5)
         order_type = mt5.ORDER_TYPE_BUY if request.direction == Direction.BUY else mt5.ORDER_TYPE_SELL
         price = round_price(tick.ask if request.direction == Direction.BUY else tick.bid, digits)
+        close_side_price = round_price(tick.bid if request.direction == Direction.BUY else tick.ask, digits)
         sl = round_price(request.stop_loss, digits) if request.stop_loss is not None else 0.0
         tp = round_price(request.take_profit, digits) if request.take_profit is not None else None
 
-        _validate_stops_level(price, sl if sl > 0 else None, tp, info, request.direction)
+        _validate_stops_level(close_side_price, sl if sl > 0 else None, tp, info, request.direction)
 
         body: dict[str, Any] = {
             "action": mt5.TRADE_ACTION_DEAL,
