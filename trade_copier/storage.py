@@ -129,7 +129,7 @@ CREATE TABLE IF NOT EXISTS positions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     signal_id INTEGER REFERENCES signals(id) ON DELETE SET NULL,
     provider_id TEXT NOT NULL DEFAULT '',
-    ticket INTEGER UNIQUE,
+    ticket INTEGER NOT NULL UNIQUE,
     mode TEXT NOT NULL,
     canonical_symbol TEXT NOT NULL,
     broker_symbol TEXT NOT NULL,
@@ -641,12 +641,27 @@ class Storage:
         with self._lock:
             settings = self.load_settings()
             updated_settings = replace(settings, broker_suffix=cleaned)
-            self.save_settings(updated_settings)
-            self._conn.execute(
-                "UPDATE symbol_mappings SET broker_symbol = canonical_symbol || ? WHERE broker_override = 0",
-                (cleaned,),
-            )
-            self._conn.commit()
+            now = _to_utc_iso()
+            try:
+                self._conn.execute("BEGIN IMMEDIATE")
+                self._conn.execute(
+                    """
+                    INSERT INTO app_settings (key, value_json, updated_at)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT(key) DO UPDATE SET
+                        value_json = excluded.value_json,
+                        updated_at = excluded.updated_at
+                    """,
+                    ("hub_settings", json.dumps(updated_settings.to_dict()), now),
+                )
+                self._conn.execute(
+                    "UPDATE symbol_mappings SET broker_symbol = canonical_symbol || ? WHERE broker_override = 0",
+                    (cleaned,),
+                )
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
             return self.list_symbols()
 
     def build_symbol_mapper(self) -> SymbolMapper:
@@ -670,8 +685,8 @@ class Storage:
         signal: NormalizedSignal,
         validation: ValidationResult,
         decision: TradeDecision,
-        *,
         expires_at: datetime | None = None,
+        *,
         spread: float | None = None,
     ) -> int:
         with self._lock:
@@ -1298,6 +1313,45 @@ class Storage:
             )
             self._conn.commit()
             return cursor.rowcount
+
+    def dedupe_check_and_remember(
+        self,
+        fingerprint: str,
+        provider_id: str,
+        now_iso: str,
+        cutoff_iso: str,
+    ) -> bool:
+        normalized_now = _normalize_iso(now_iso)
+        normalized_cutoff = _normalize_iso(cutoff_iso)
+        with self._lock:
+            try:
+                self._conn.execute("BEGIN IMMEDIATE")
+                self._conn.execute(
+                    "DELETE FROM dedupe_cache WHERE seen_at < ?",
+                    (normalized_cutoff,),
+                )
+                row = self._conn.execute(
+                    "SELECT 1 FROM dedupe_cache WHERE fingerprint = ? AND seen_at >= ?",
+                    (fingerprint, normalized_cutoff),
+                ).fetchone()
+                if row is not None:
+                    self._conn.commit()
+                    return True
+                self._conn.execute(
+                    """
+                    INSERT INTO dedupe_cache (fingerprint, provider_id, seen_at)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT(fingerprint) DO UPDATE SET
+                        provider_id = excluded.provider_id,
+                        seen_at = excluded.seen_at
+                    """,
+                    (fingerprint, provider_id, normalized_now),
+                )
+                self._conn.commit()
+                return False
+            except Exception:
+                self._conn.rollback()
+                raise
 
     def dedupe_clear(self) -> None:
         with self._lock:

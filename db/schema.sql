@@ -53,7 +53,7 @@ CREATE TABLE telegram_messages (
 
 CREATE TABLE normalized_signals (
     id BIGSERIAL PRIMARY KEY,
-    provider_id TEXT NOT NULL REFERENCES providers(id),
+    provider_id TEXT NOT NULL,
     telegram_message_row_id BIGINT REFERENCES telegram_messages(id) ON DELETE SET NULL,
     telegram_chat_id TEXT,
     telegram_message_id BIGINT,

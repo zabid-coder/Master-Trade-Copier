@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
@@ -60,31 +59,24 @@ class SQLiteDuplicateGuard:
     def is_duplicate(self, signal: NormalizedSignal, now: datetime | None = None) -> bool:
         current = _ensure_utc(now or datetime.now(timezone.utc))
         cutoff = self._cutoff_iso(current)
-        lock = getattr(self.storage, "_lock", None)
-        with lock if lock is not None else nullcontext():
-            self.storage.dedupe_expire(cutoff)
-            return self.storage.dedupe_is_seen(signal.fingerprint(), cutoff)
+        self.storage.dedupe_expire(cutoff)
+        return self.storage.dedupe_is_seen(signal.fingerprint(), cutoff)
 
     def remember(self, signal: NormalizedSignal, now: datetime | None = None) -> None:
         current = _ensure_utc(now or datetime.now(timezone.utc))
         cutoff = self._cutoff_iso(current)
         seen_iso = current.strftime("%Y-%m-%dT%H:%M:%S.%f+00:00")
-        lock = getattr(self.storage, "_lock", None)
-        with lock if lock is not None else nullcontext():
-            self.storage.dedupe_expire(cutoff)
-            self.storage.dedupe_remember(signal.fingerprint(), signal.provider_id, seen_iso)
+        self.storage.dedupe_expire(cutoff)
+        self.storage.dedupe_remember(signal.fingerprint(), signal.provider_id, seen_iso)
 
     def check_and_remember(self, signal: NormalizedSignal, now: datetime | None = None) -> bool:
         current = _ensure_utc(now or datetime.now(timezone.utc))
         cutoff = self._cutoff_iso(current)
         seen_iso = current.strftime("%Y-%m-%dT%H:%M:%S.%f+00:00")
-        fingerprint = signal.fingerprint()
-        lock = getattr(self.storage, "_lock", None)
-        with lock if lock is not None else nullcontext():
-            self.storage.dedupe_expire(cutoff)
-            duplicate = self.storage.dedupe_is_seen(fingerprint, cutoff)
-            if not duplicate:
-                self.storage.dedupe_remember(fingerprint, signal.provider_id, seen_iso)
-            return duplicate
-
+        return self.storage.dedupe_check_and_remember(
+            signal.fingerprint(),
+            signal.provider_id,
+            seen_iso,
+            cutoff,
+        )
 

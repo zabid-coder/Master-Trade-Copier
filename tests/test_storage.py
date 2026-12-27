@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import io
+import sqlite3
 import threading
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -524,6 +525,82 @@ def test_storage_audit_logs_and_thread_safety(tmp_path: Path) -> None:
     store.close()
 
 
+def test_record_analysis_accepts_positional_expires_at(tmp_path: Path) -> None:
+    store = Storage(tmp_path / "mtc.db")
+    sig = _make_signal(provider_id="adhoc-vip")
+    exp = datetime(2026, 12, 27, 14, 0, tzinfo=timezone.utc)
+    sig_id = store.record_analysis(
+        sig,
+        ValidationResult(True),
+        TradeDecision(DecisionAction.WAIT, DecisionReason.WAITING_FOR_ENTRY, sig.fingerprint(), 3377.0, 1.5),
+        exp,
+        spread=0.25,
+    )
+    row = store.get_signal(sig_id)
+    assert row is not None
+    assert row["expires_at"] == "2026-12-27T14:00:00.000000+00:00"
+    assert row["spread"] == 0.25
+    store.close()
+
+
+def test_apply_broker_suffix_is_atomic_and_ticket_is_not_null(tmp_path: Path) -> None:
+    store = Storage(tmp_path / "mtc.db")
+    # positions.ticket must be NOT NULL UNIQUE
+    ticket_col = next(
+        row for row in store._conn.execute("PRAGMA table_info(positions);").fetchall() if row[1] == "ticket"
+    )
+    assert ticket_col[3] == 1  # notnull flag
+
+    # Abort symbol_mappings update to prove hub_settings.broker_suffix rolls back atomically
+    store._conn.execute(
+        """
+        CREATE TRIGGER block_symbol_update
+        BEFORE UPDATE ON symbol_mappings
+        BEGIN
+            SELECT RAISE(ABORT, 'simulated failure');
+        END;
+        """
+    )
+    store._conn.commit()
+    with pytest.raises(sqlite3.IntegrityError):
+        store.apply_broker_suffix(".raw")
+    assert store.load_settings().broker_suffix == ""
+    assert store.get_symbol("XAUUSD").broker_symbol == "XAUUSD"
+    store.close()
+
+
+def test_sqlite_dedupe_cross_instance_atomicity(tmp_path: Path) -> None:
+    db_path = tmp_path / "shared.db"
+    # Initialize schema once before opening multiple concurrent connections
+    init_store = Storage(db_path)
+    init_store.close()
+
+    worker_count = 6
+    stores = [Storage(db_path) for _ in range(worker_count)]
+    barrier = threading.Barrier(worker_count)
+    sig = _make_signal(provider_id="vip-race")
+    results: list[bool] = []
+    lock = threading.Lock()
+
+    def race(store: Storage) -> None:
+        guard = SQLiteDuplicateGuard(store, window_seconds=3600)
+        barrier.wait()
+        dup = guard.check_and_remember(sig)
+        with lock:
+            results.append(dup)
+
+    threads = [threading.Thread(target=race, args=(s,)) for s in stores]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    for s in stores:
+        s.close()
+
+    assert results.count(False) == 1
+    assert results.count(True) == worker_count - 1
+
+
 def test_postgres_schema_mirrors_v2_tables() -> None:
     schema_path = Path(__file__).resolve().parents[1] / "db" / "schema.sql"
     sql = schema_path.read_text(encoding="utf-8")
@@ -543,3 +620,7 @@ def test_postgres_schema_mirrors_v2_tables() -> None:
         "audit_logs",
     ):
         assert expected in sql, f"Missing {expected!r} in db/schema.sql"
+    # normalized_signals.provider_id must not FK-constrain ad-hoc/demo provider IDs
+    signals_block = sql.split("CREATE TABLE normalized_signals (", 1)[1].split(");", 1)[0]
+    assert "provider_id TEXT NOT NULL," in signals_block
+    assert "REFERENCES providers(id)" not in signals_block
