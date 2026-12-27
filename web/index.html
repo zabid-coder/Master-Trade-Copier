@@ -2,9 +2,13 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#111311" />
-    <meta name="description" content="Master Trade Copier local signal analysis command center." />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#0B0D10" />
+    <meta name="color-scheme" content="dark" />
+    <meta
+      name="description"
+      content="Master Trade Copier v2.0.0 Institutional Trading Hub — Signal Intelligence, Prop-Firm Risk Engine, and MT5 Execution."
+    />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -13,222 +17,1067 @@
     <link rel="apple-touch-icon" href="/assets/mtc-icon-192.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="stylesheet" href="/styles.css" />
-    <title>Master Trade Copier</title>
+    <title>Master Trade Copier — Institutional Hub</title>
   </head>
   <body>
     <div class="app-shell">
       <aside class="sidebar" aria-label="Primary navigation">
         <div class="brand-block">
-          <img src="/assets/mtc-logo.png" alt="Master Trade Copier" class="brand-logo" />
+          <div class="brand-logo-frame">
+            <img src="/assets/mtc-logo.png" alt="Master Trade Copier" class="brand-logo" />
+          </div>
           <div class="brand-copy">
-            <strong>MTC</strong>
-            <span>Master Trade Copier</span>
+            <strong>MTC Hub</strong>
+            <span id="sidebarVersion">v2.0.0 Terminal</span>
           </div>
         </div>
 
-        <nav class="nav-list">
-          <button class="nav-item is-active" type="button" data-target="overview">
-            <span class="nav-index">01</span><span>Overview</span>
+        <nav class="nav-list" aria-label="Terminal views">
+          <button class="nav-item is-active" type="button" data-view="overview" aria-current="page">
+            <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="3" y="3" width="7" height="7" rx="1.5" />
+              <rect x="14" y="3" width="7" height="7" rx="1.5" />
+              <rect x="3" y="14" width="7" height="7" rx="1.5" />
+              <rect x="14" y="14" width="7" height="7" rx="1.5" />
+            </svg>
+            <span class="nav-label">Overview</span>
           </button>
-          <button class="nav-item" type="button" data-target="signal-lab">
-            <span class="nav-index">02</span><span>Signal Lab</span>
+
+          <button class="nav-item" type="button" data-view="signal-lab">
+            <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M4 12h4l2.5-6 4 12 2.5-6H20" />
+            </svg>
+            <span class="nav-label">Signal Lab</span>
           </button>
-          <button class="nav-item" type="button" data-target="activity">
-            <span class="nav-index">03</span><span>Activity</span>
+
+          <button class="nav-item" type="button" data-view="positions">
+            <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M4 7h16" />
+              <path d="M4 12h16" />
+              <path d="M4 17h10" />
+              <circle cx="18" cy="17" r="2" />
+            </svg>
+            <span class="nav-label">Positions</span>
+            <span class="nav-badge" id="navPositionsBadge" hidden>0</span>
           </button>
-          <button class="nav-item" type="button" data-target="risk-controls">
-            <span class="nav-index">04</span><span>Risk Controls</span>
+
+          <button class="nav-item" type="button" data-view="journal">
+            <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M4 19h16" />
+              <path d="M6 15l4-4 3 3 5-6" />
+              <circle cx="6" cy="15" r="1" />
+              <circle cx="10" cy="11" r="1" />
+              <circle cx="13" cy="14" r="1" />
+              <circle cx="18" cy="8" r="1" />
+            </svg>
+            <span class="nav-label">Journal</span>
+          </button>
+
+          <button class="nav-item" type="button" data-view="channels">
+            <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="6" cy="12" r="2.5" />
+              <circle cx="18" cy="6" r="2.5" />
+              <circle cx="18" cy="18" r="2.5" />
+              <path d="M8.3 10.9l7.4-3.8" />
+              <path d="M8.3 13.1l7.4 3.8" />
+            </svg>
+            <span class="nav-label">Channels</span>
+          </button>
+
+          <button class="nav-item" type="button" data-view="settings">
+            <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="12" cy="12" r="3" />
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.42 1.09H21a2 2 0 1 1 0 4h-.09c-.65.07-1.16.49-1.51 1z" />
+            </svg>
+            <span class="nav-label">Config</span>
           </button>
         </nav>
 
-        <div class="connections" aria-label="Connection status">
-          <p class="sidebar-label">Connections</p>
-          <div class="connection-row">
-            <span class="status-dot is-offline" id="telegramStatusDot"></span>
-            <div><strong>Telegram</strong><span id="telegramStatusText">Checking status</span></div>
+        <div class="sidebar-connections" aria-label="Host connections">
+          <p class="sidebar-section-label">Bridges</p>
+          <div class="conn-row">
+            <span class="dot is-offline" id="sidebarTelegramDot"></span>
+            <div class="conn-copy">
+              <strong>Telegram</strong>
+              <span id="sidebarTelegramText">Checking...</span>
+            </div>
           </div>
-          <div class="connection-row">
-            <span class="status-dot is-offline" id="mt5StatusDot"></span>
-            <div><strong>MetaTrader 5</strong><span id="mt5StatusText">Checking status</span></div>
+          <div class="conn-row">
+            <span class="dot is-offline" id="sidebarMt5Dot"></span>
+            <div class="conn-copy">
+              <strong>MetaTrader 5</strong>
+              <span id="sidebarMt5Text">Checking...</span>
+            </div>
           </div>
         </div>
 
-        <div class="sidebar-footer">
-          <span class="shield-mark">S</span>
-          <div><strong>Simulation mode</strong><span>No orders are sent</span></div>
+        <div class="sidebar-footer" id="sidebarModeCard">
+          <span class="mode-shield" id="sidebarModeShield">S</span>
+          <div class="conn-copy">
+            <strong id="sidebarModeTitle">SIMULATION</strong>
+            <span id="sidebarModeDesc">Paper broker active</span>
+          </div>
         </div>
       </aside>
 
-      <main class="main-content">
-        <header class="topbar" id="overview">
-          <div>
-            <p class="eyebrow">Operations / XAUUSD</p>
-            <h1>Command Center</h1>
+      <div class="main-column">
+        <header class="topbar" aria-label="Execution bar">
+          <div class="topbar-title">
+            <p class="eyebrow" id="viewEyebrow">Operations / Hub Overview</p>
+            <h1 id="viewTitle">Command Center</h1>
           </div>
-          <div class="topbar-actions">
-            <button class="install-button" id="installButton" type="button" hidden>Install app</button>
-            <div class="market-status"><span class="pulse-dot"></span>Engine ready</div>
-            <div class="account-chip">
-              <span>DEMO</span>
-              <div><strong>Local account</strong><small>Simulation</small></div>
-            </div>
+
+          <div class="topbar-controls">
+            <span class="mode-pill is-sim" id="topModePill">SIMULATION</span>
+            <span class="sse-pill is-reconnecting" id="sseStatusPill">
+              <span class="dot is-amber" id="sseStatusDot"></span>
+              <span id="sseStatusText">CONNECTING</span>
+            </span>
+            <button class="btn btn-ghost btn-sm" id="installButton" type="button" hidden>
+              <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M12 3v12" />
+                <path d="M7 10l5 5 5-5" />
+                <path d="M5 20h14" />
+              </svg>
+              <span>Install PWA</span>
+            </button>
+            <button class="btn btn-ghost btn-sm" id="lockButton" type="button" hidden title="Lock terminal">
+              <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <rect x="5" y="11" width="14" height="10" rx="2" />
+                <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+              </svg>
+              <span>Lock</span>
+            </button>
+            <button class="btn btn-kill" id="killSwitchButton" type="button">
+              <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M12 3l9 16H3L12 3z" />
+                <path d="M12 9v4" />
+                <circle cx="12" cy="16.2" r="0.6" />
+              </svg>
+              <span id="killSwitchLabel">Kill-Switch</span>
+            </button>
           </div>
         </header>
 
-        <section class="metric-grid" aria-label="Account summary">
-          <article class="metric-card">
-            <div class="metric-top"><span>Account equity</span><span class="metric-tag">USD</span></div>
-            <strong id="equityMetric">$10,000.00</strong>
-            <small>Balance <span id="balanceMetric">$10,000.00</span></small>
-          </article>
-          <article class="metric-card">
-            <div class="metric-top"><span>Risk per trade</span><span class="metric-tag gold">RULE</span></div>
-            <strong id="riskMetric">0.50%</strong>
-            <small>Maximum 2.00%</small>
-          </article>
-          <article class="metric-card">
-            <div class="metric-top"><span>Daily P&amp;L</span><span class="metric-tag green">TODAY</span></div>
-            <strong id="pnlMetric" class="positive">$0.00</strong>
-            <small>Loss guard at -3.00%</small>
-          </article>
-          <article class="metric-card">
-            <div class="metric-top"><span>Open positions</span><span class="metric-tag">LIMIT</span></div>
-            <strong id="positionsMetric">0 / 4</strong>
-            <small>Open risk <span id="openRiskMetric">0.00%</span></small>
-          </article>
-        </section>
-
-        <section class="pipeline-band" aria-label="Execution pipeline">
-          <div class="pipeline-title">
-            <span class="live-mark"></span>
-            <div><strong>Execution pipeline</strong><small>Deterministic rule engine</small></div>
+        <div class="kill-banner" id="killSwitchBanner" role="alert" hidden>
+          <div class="kill-banner-copy">
+            <strong>EMERGENCY KILL-SWITCH ACTIVE</strong>
+            <span id="killBannerReason">All new order executions are halted.</span>
           </div>
-          <ol class="pipeline-steps">
-            <li data-pipeline="receive"><span>1</span><div><strong>Receive</strong><small>Telegram</small></div></li>
-            <li data-pipeline="parse"><span>2</span><div><strong>Parse</strong><small>Normalize</small></div></li>
-            <li data-pipeline="risk"><span>3</span><div><strong>Protect</strong><small>Risk rules</small></div></li>
-            <li data-pipeline="decide"><span>4</span><div><strong>Decide</strong><small>Enter / Wait / Skip</small></div></li>
-          </ol>
-        </section>
+          <button class="btn btn-outline-light btn-sm" id="bannerResetKillBtn" type="button">
+            Reset Kill-Switch
+          </button>
+        </div>
 
-        <div class="workspace-grid">
-          <section class="tool-panel signal-panel" id="signal-lab">
-            <div class="section-heading">
-              <div>
-                <p class="eyebrow">Signal intelligence</p>
-                <h2>Telegram Signal Lab</h2>
-              </div>
-              <button class="secondary-button" id="exampleButton" type="button">Load example</button>
+        <main class="workspace">
+          <!-- ==================== VIEW 1: OVERVIEW ==================== -->
+          <section class="view-pane" data-view-pane="overview" id="view-overview">
+            <div class="kpi-grid">
+              <article class="kpi-card">
+                <div class="kpi-head">
+                  <span>Account Equity</span>
+                  <span class="chip chip-neutral" id="overviewAcctTag">PAPER USD</span>
+                </div>
+                <div class="kpi-value mono" id="kpiEquity">$10,000.00</div>
+                <div class="kpi-sub">
+                  <span>Balance <strong class="mono" id="kpiBalance">$10,000.00</strong></span>
+                  <span class="mono" id="kpiFloating">Float $0.00</span>
+                </div>
+              </article>
+
+              <article class="kpi-card">
+                <div class="kpi-head">
+                  <span>Daily P&amp;L &amp; DD Guard</span>
+                  <span class="chip chip-emerald" id="kpiDailyChip">SAFE</span>
+                </div>
+                <div class="kpi-value mono" id="kpiDailyPnl">$0.00</div>
+                <div class="gauge-wrap">
+                  <svg class="gauge-svg" viewBox="0 0 200 8" preserveAspectRatio="none" aria-hidden="true">
+                    <rect class="gauge-track" x="0" y="0" width="200" height="8" rx="4" />
+                    <rect class="gauge-fill is-emerald" id="dailyGaugeFill" x="0" y="0" width="0" height="8" rx="4" />
+                  </svg>
+                </div>
+                <div class="kpi-sub">
+                  <span>Daily DD <strong class="mono" id="kpiDailyDdPct">0.00%</strong></span>
+                  <span>Limit <strong class="mono" id="kpiDailyLimitPct">3.00%</strong></span>
+                </div>
+              </article>
+
+              <article class="kpi-card">
+                <div class="kpi-head">
+                  <span>Overall Drawdown</span>
+                  <span class="chip chip-cyan" id="kpiOverallChip">GUARDED</span>
+                </div>
+                <div class="kpi-value mono" id="kpiOverallDdPct">0.00%</div>
+                <div class="gauge-wrap">
+                  <svg class="gauge-svg" viewBox="0 0 200 8" preserveAspectRatio="none" aria-hidden="true">
+                    <rect class="gauge-track" x="0" y="0" width="200" height="8" rx="4" />
+                    <rect class="gauge-fill is-gold" id="overallGaugeFill" x="0" y="0" width="0" height="8" rx="4" />
+                  </svg>
+                </div>
+                <div class="kpi-sub">
+                  <span>Peak <strong class="mono" id="kpiPeakEquity">$10,000.00</strong></span>
+                  <span>Kill <strong class="mono" id="kpiOverallLimitPct">8.00%</strong></span>
+                </div>
+              </article>
+
+              <article class="kpi-card">
+                <div class="kpi-head">
+                  <span>Exposure &amp; Edge</span>
+                  <span class="chip chip-gold">PROP-FIRM</span>
+                </div>
+                <div class="kpi-value mono" id="kpiPositions">0 / 4</div>
+                <div class="kpi-sub">
+                  <span>Risk <strong class="mono" id="kpiOpenRisk">0.00% / 2.00%</strong></span>
+                  <span>WR <strong class="mono" id="kpiWinRate">0.0%</strong> · PF <strong class="mono" id="kpiProfitFactor">0.00</strong></span>
+                </div>
+              </article>
             </div>
 
-            <div class="input-grid">
-              <label class="field field-wide">
-                <span>Signal message</span>
-                <textarea id="signalText" spellcheck="false">BUY GOLD 3372 - 3375
+            <section class="panel pipeline-panel" aria-label="Execution pipeline telemetry">
+              <div class="pipeline-header">
+                <div class="pipeline-heading">
+                  <span class="dot is-emerald"></span>
+                  <strong>Execution Pipeline</strong>
+                  <span class="muted" id="pipelineSummary">Deterministic rule engine standing by</span>
+                </div>
+                <span class="chip chip-neutral mono" id="pipelineWaitingChip">0 WAITING</span>
+              </div>
+              <ol class="pipeline-track" id="pipelineTrack">
+                <li class="pipeline-step" data-stage="receive">
+                  <span class="step-num mono">01</span>
+                  <div>
+                    <strong>Receive</strong>
+                    <small>Telegram / Lab</small>
+                  </div>
+                </li>
+                <li class="pipeline-step" data-stage="parse">
+                  <span class="step-num mono">02</span>
+                  <div>
+                    <strong>Parse &amp; Validate</strong>
+                    <small>Symbol · SL · TP</small>
+                  </div>
+                </li>
+                <li class="pipeline-step" data-stage="risk">
+                  <span class="step-num mono">03</span>
+                  <div>
+                    <strong>Prop-Firm Risk</strong>
+                    <small>DD · Session · Lots</small>
+                  </div>
+                </li>
+                <li class="pipeline-step" data-stage="execute">
+                  <span class="step-num mono">04</span>
+                  <div>
+                    <strong>Execute &amp; Manage</strong>
+                    <small>Multi-TP · Auto-BE</small>
+                  </div>
+                </li>
+              </ol>
+            </section>
+
+            <div class="overview-split">
+              <section class="panel">
+                <div class="panel-head">
+                  <div>
+                    <p class="eyebrow">Live exposure</p>
+                    <h2>Open Positions Snapshot</h2>
+                  </div>
+                  <button class="btn btn-ghost btn-sm" type="button" data-jump-view="positions">Manage all</button>
+                </div>
+                <div class="table-wrap">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>Symbol</th>
+                        <th>Side</th>
+                        <th>Lots</th>
+                        <th>Entry</th>
+                        <th>SL</th>
+                        <th>Float P&amp;L</th>
+                      </tr>
+                    </thead>
+                    <tbody id="overviewPositionsBody">
+                      <tr class="empty-row"><td colspan="6">No open positions right now.</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+
+              <section class="panel">
+                <div class="panel-head">
+                  <div>
+                    <p class="eyebrow">Real-time ledger</p>
+                    <h2>Recent Signals &amp; Events</h2>
+                  </div>
+                  <button class="btn btn-ghost btn-sm" type="button" data-jump-view="journal">Open journal</button>
+                </div>
+                <ul class="event-feed" id="overviewEventsFeed">
+                  <li class="feed-empty">Awaiting signals or execution events.</li>
+                </ul>
+              </section>
+            </div>
+          </section>
+
+          <!-- ==================== VIEW 2: SIGNAL LAB ==================== -->
+          <section class="view-pane" data-view-pane="signal-lab" id="view-signal-lab" hidden>
+            <div class="lab-grid">
+              <section class="panel">
+                <div class="panel-head">
+                  <div>
+                    <p class="eyebrow">Signal &amp; command composer</p>
+                    <h2>Signal Lab</h2>
+                  </div>
+                  <span class="chip chip-neutral mono" id="labMaxSpreadChip">MAX SPREAD 0.80</span>
+                </div>
+
+                <div class="preset-bar" aria-label="Sample presets">
+                  <button class="pill-btn" type="button" data-preset="gold-buy">GOLD BUY Zone</button>
+                  <button class="pill-btn" type="button" data-preset="gold-sell">GOLD SELL Limit</button>
+                  <button class="pill-btn" type="button" data-preset="eurusd">EURUSD Signal</button>
+                  <button class="pill-btn" type="button" data-preset="buy-now">BUY NOW Market</button>
+                  <button class="pill-btn" type="button" data-preset="be-cmd">BE Command</button>
+                  <button class="pill-btn" type="button" data-preset="close-50">Close 50%</button>
+                  <button class="pill-btn is-danger-pill" type="button" data-preset="remove-sl">Remove SL (Blocked)</button>
+                </div>
+
+                <div class="form-grid form-grid-2">
+                  <label class="field">
+                    <span>Provider / Channel</span>
+                    <select id="labProvider"></select>
+                  </label>
+                  <label class="field">
+                    <span>Symbol Quick-Fill</span>
+                    <select id="labSymbol"></select>
+                  </label>
+                  <label class="field">
+                    <span>Live Bid</span>
+                    <input id="labBid" class="mono" type="number" step="any" min="0" value="3373.80" />
+                  </label>
+                  <label class="field">
+                    <span>Live Ask</span>
+                    <input id="labAsk" class="mono" type="number" step="any" min="0" value="3374.00" />
+                  </label>
+                </div>
+
+                <label class="field field-space">
+                  <span>Telegram Signal or Management Command</span>
+                  <textarea id="labRawText" class="mono lab-textarea" rows="6" spellcheck="false">BUY GOLD 3372 - 3375
 SL 3365
 TP1 3385
 TP2 3395
 TP3 3410</textarea>
-              </label>
-              <label class="field">
-                <span>Provider</span>
-                <input id="providerId" type="text" value="gold-desk" />
-              </label>
-              <label class="field">
-                <span>Bid</span>
-                <input id="bidPrice" type="number" min="0" step="0.01" value="3373.80" />
-              </label>
-              <label class="field">
-                <span>Ask</span>
-                <input id="askPrice" type="number" min="0" step="0.01" value="3374.00" />
-              </label>
-            </div>
+                </label>
 
-            <div class="signal-actions">
-              <div class="spread-readout">Spread <strong id="spreadValue">0.20</strong></div>
-              <button class="primary-button" id="analyzeButton" type="button">Analyze signal</button>
+                <details class="compact-details">
+                  <summary>Optional Telegram message &amp; reply metadata</summary>
+                  <div class="form-grid form-grid-2 details-body">
+                    <label class="field">
+                      <span>Message ID (optional)</span>
+                      <input id="labMessageId" class="mono" type="number" min="1" placeholder="e.g. 1042" />
+                    </label>
+                    <label class="field">
+                      <span>Reply-To Message ID (commands)</span>
+                      <input id="labReplyToId" class="mono" type="number" min="1" placeholder="e.g. 1042" />
+                    </label>
+                  </div>
+                </details>
+
+                <div class="lab-action-bar">
+                  <div class="spread-meter" id="labSpreadMeter">
+                    <span>Spread</span>
+                    <strong class="mono" id="labSpreadValue">0.20</strong>
+                    <small id="labSpreadHint">Within limit</small>
+                  </div>
+                  <div class="btn-group">
+                    <button class="btn btn-secondary" id="btnAnalyzeOnly" type="button">Analyze Only</button>
+                    <button class="btn btn-primary" id="btnAnalyzeExecute" type="button">Analyze &amp; Execute</button>
+                  </div>
+                </div>
+              </section>
+
+              <section class="panel result-panel" aria-live="polite">
+                <div class="panel-head">
+                  <div>
+                    <p class="eyebrow">Engine output &amp; price geometry</p>
+                    <h2>Decision &amp; Price Ladder</h2>
+                  </div>
+                  <span class="action-badge is-idle" id="labDecisionBadge">READY</span>
+                </div>
+
+                <div class="empty-state" id="labEmptyState">
+                  <div class="empty-ring">MTC</div>
+                  <strong>No analysis yet</strong>
+                  <p>Select a preset or paste a Telegram signal, then run Analyze Only or Analyze &amp; Execute.</p>
+                </div>
+
+                <div id="labCommandResult" hidden>
+                  <div class="decision-banner" id="labCommandBanner">
+                    <div>
+                      <span class="eyebrow">Command routing</span>
+                      <strong id="labCommandAction">MOVE_SL_BREAKEVEN</strong>
+                    </div>
+                    <span class="chip chip-neutral mono" id="labCommandStatus">APPLIED</span>
+                  </div>
+                  <p class="decision-reason-line" id="labCommandReason">OK</p>
+                  <div class="command-results-list" id="labCommandList"></div>
+                </div>
+
+                <div id="labSignalResult" hidden>
+                  <div class="decision-banner" id="labDecisionBanner">
+                    <div>
+                      <span class="eyebrow">Action</span>
+                      <strong id="labActionText">ENTER</strong>
+                    </div>
+                    <span class="chip chip-neutral mono" id="labReasonChip">OK</span>
+                  </div>
+
+                  <div class="ladder-card">
+                    <div class="ladder-head">
+                      <strong>Visual Price Ladder</strong>
+                      <span class="muted mono" id="labLadderScaleLabel">SL · Zone · Live · TP1–TP3</span>
+                    </div>
+                    <svg
+                      id="priceLadderSvg"
+                      class="price-ladder-svg"
+                      viewBox="0 0 520 270"
+                      role="img"
+                      aria-label="Visual price ladder showing stop loss, entry zone, live market price, and take profits"
+                    ></svg>
+                    <div class="tp-split-strip" id="labTpSplitStrip"></div>
+                  </div>
+
+                  <dl class="spec-grid">
+                    <div><dt>Instrument</dt><dd class="mono" id="resSymbol">—</dd></div>
+                    <div><dt>Direction</dt><dd class="mono" id="resDirection">—</dd></div>
+                    <div><dt>Entry Zone</dt><dd class="mono" id="resZone">—</dd></div>
+                    <div><dt>Exec Price</dt><dd class="mono" id="resExecPrice">—</dd></div>
+                    <div><dt>Effective R:R</dt><dd class="mono" id="resRR">—</dd></div>
+                    <div><dt>Lot Volume</dt><dd class="mono" id="resVolume">—</dd></div>
+                    <div><dt>Risk Amount</dt><dd class="mono" id="resRiskAmount">—</dd></div>
+                    <div><dt>Confidence</dt><dd class="mono" id="resConfidence">—</dd></div>
+                  </dl>
+
+                  <div class="tag-row" id="labReasonsRow" hidden></div>
+                  <div class="execution-box" id="labExecutionBox" hidden></div>
+
+                  <div class="fingerprint-bar">
+                    <span>Fingerprint</span>
+                    <code class="mono" id="resFingerprint">—</code>
+                  </div>
+                </div>
+              </section>
             </div>
           </section>
 
-          <section class="tool-panel result-panel" aria-live="polite">
-            <div class="section-heading result-heading">
-              <div>
-                <p class="eyebrow">Engine decision</p>
-                <h2>Decision Preview</h2>
+          <!-- ==================== VIEW 3: POSITIONS & QUEUE ==================== -->
+          <section class="view-pane" data-view-pane="positions" id="view-positions" hidden>
+            <section class="panel tick-sim-panel">
+              <div class="tick-sim-head">
+                <div>
+                  <p class="eyebrow">Live market &amp; test harness</p>
+                  <h2>Tick Simulator</h2>
+                </div>
+                <span class="chip chip-cyan mono" id="tickFeedbackChip">READY</span>
               </div>
-              <span class="decision-badge is-idle" id="decisionBadge">READY</span>
+              <div class="tick-sim-controls">
+                <label class="field">
+                  <span>Symbol</span>
+                  <select id="simSymbol"></select>
+                </label>
+                <label class="field">
+                  <span>Bid</span>
+                  <input id="simBid" class="mono" type="number" step="any" min="0" value="3374.00" />
+                </label>
+                <label class="field">
+                  <span>Ask</span>
+                  <input id="simAsk" class="mono" type="number" step="any" min="0" value="3374.20" />
+                </label>
+                <button class="btn btn-primary" id="btnPushTick" type="button">Push Tick</button>
+              </div>
+              <div class="nudge-bar">
+                <span class="muted">Quick nudge:</span>
+                <button class="pill-btn mono" type="button" data-nudge="-5">-5</button>
+                <button class="pill-btn mono" type="button" data-nudge="-1">-1</button>
+                <button class="pill-btn mono" type="button" data-nudge="1">+1</button>
+                <button class="pill-btn mono" type="button" data-nudge="5">+5</button>
+                <button class="pill-btn mono" type="button" data-nudge="12">+12</button>
+                <button class="pill-btn is-emerald-pill" type="button" id="btnJumpTp1">Jump to TP1</button>
+                <button class="pill-btn is-danger-pill" type="button" id="btnJumpSl">Jump to SL</button>
+              </div>
+            </section>
+
+            <section class="panel">
+              <div class="panel-head">
+                <div>
+                  <p class="eyebrow">Active market exposure</p>
+                  <h2>Open Positions</h2>
+                </div>
+                <span class="chip chip-gold mono" id="openPositionsCount">0 OPEN</span>
+              </div>
+              <div class="positions-grid" id="openPositionsList">
+                <div class="empty-inline">No open positions. Execute a signal in Signal Lab or via Telegram.</div>
+              </div>
+            </section>
+
+            <section class="panel">
+              <div class="panel-head">
+                <div>
+                  <p class="eyebrow">Pending entry zone retraces</p>
+                  <h2>Waiting-Entry Queue</h2>
+                </div>
+                <span class="chip chip-amber mono" id="waitingCountChip">0 WAITING</span>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>ID</th>
+                      <th>Symbol</th>
+                      <th>Side</th>
+                      <th>Entry Zone</th>
+                      <th>SL</th>
+                      <th>TP Targets</th>
+                      <th>Expires In</th>
+                      <th>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody id="waitingQueueBody">
+                    <tr class="empty-row"><td colspan="8">No signals waiting for entry retrace.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
+            <details class="panel collapsible-panel">
+              <summary class="collapsible-summary">
+                <span>Closed Positions History</span>
+                <span class="chip chip-neutral mono" id="closedPositionsCount">0 CLOSED</span>
+              </summary>
+              <div class="table-wrap details-body">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Ticket</th>
+                      <th>Mode</th>
+                      <th>Symbol</th>
+                      <th>Side</th>
+                      <th>Vol</th>
+                      <th>Open → Close</th>
+                      <th>Realized P&amp;L</th>
+                      <th>Closed At</th>
+                    </tr>
+                  </thead>
+                  <tbody id="closedPositionsBody">
+                    <tr class="empty-row"><td colspan="8">No closed trades recorded yet.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </details>
+          </section>
+
+          <!-- ==================== VIEW 4: JOURNAL & ANALYTICS ==================== -->
+          <section class="view-pane" data-view-pane="journal" id="view-journal" hidden>
+            <div class="analytics-strip">
+              <article class="stat-tile"><span>Total Signals</span><strong class="mono" id="statTotalSignals">0</strong></article>
+              <article class="stat-tile"><span>Closed Trades</span><strong class="mono" id="statClosedTrades">0</strong></article>
+              <article class="stat-tile"><span>Win Rate</span><strong class="mono" id="statWinRate">0.0%</strong></article>
+              <article class="stat-tile"><span>Profit Factor</span><strong class="mono" id="statProfitFactor">0.00</strong></article>
+              <article class="stat-tile"><span>Expectancy</span><strong class="mono" id="statExpectancy">$0.00</strong></article>
+              <article class="stat-tile"><span>Net Realized P&amp;L</span><strong class="mono" id="statNetPnl">$0.00</strong></article>
+              <article class="stat-tile"><span>Max Drawdown</span><strong class="mono" id="statMaxDd">0.00%</strong></article>
             </div>
 
-            <div class="decision-empty" id="decisionEmpty">
-              <span class="empty-glyph">MTC</span>
-              <strong>Awaiting signal</strong>
-              <p>The decision ledger will appear here.</p>
+            <div class="journal-top-grid">
+              <section class="panel">
+                <div class="panel-head">
+                  <div>
+                    <p class="eyebrow">Equity curve telemetry</p>
+                    <h2>Account Equity Curve</h2>
+                  </div>
+                  <div class="curve-callouts">
+                    <span class="chip chip-neutral mono" id="curvePeakChip">PEAK —</span>
+                    <span class="chip chip-gold mono" id="curveCurrentChip">NOW —</span>
+                  </div>
+                </div>
+                <svg
+                  id="equityCurveSvg"
+                  class="equity-curve-svg"
+                  viewBox="0 0 760 220"
+                  role="img"
+                  aria-label="Account equity curve chart"
+                ></svg>
+              </section>
+
+              <section class="panel">
+                <div class="panel-head">
+                  <div>
+                    <p class="eyebrow">Channel attribution</p>
+                    <h2>By Provider</h2>
+                  </div>
+                </div>
+                <div class="table-wrap">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>Provider</th>
+                        <th>Signals</th>
+                        <th>Closed</th>
+                        <th>WR</th>
+                        <th>Net P&amp;L</th>
+                      </tr>
+                    </thead>
+                    <tbody id="byProviderBody">
+                      <tr class="empty-row"><td colspan="5">No provider metrics yet.</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </section>
             </div>
 
-            <div class="decision-content" id="decisionContent" hidden>
-              <div class="decision-callout">
-                <span>Action</span>
-                <strong id="decisionAction">ENTER</strong>
-                <small id="decisionReason">Rules satisfied</small>
+            <section class="panel">
+              <div class="panel-head">
+                <div>
+                  <p class="eyebrow">Persistent SQLite ledger</p>
+                  <h2>Signals &amp; Decisions Journal</h2>
+                </div>
+                <div class="journal-toolbar">
+                  <div class="filter-pills" id="journalFilterPills">
+                    <button class="pill-btn is-active" type="button" data-action-filter="">ALL</button>
+                    <button class="pill-btn" type="button" data-action-filter="ENTER">ENTER</button>
+                    <button class="pill-btn" type="button" data-action-filter="WAIT">WAIT</button>
+                    <button class="pill-btn" type="button" data-action-filter="SKIP">SKIP</button>
+                  </div>
+                  <select id="journalProviderFilter" class="compact-select" aria-label="Filter by provider">
+                    <option value="">All providers</option>
+                  </select>
+                  <button class="btn btn-secondary btn-sm" id="btnExportCsv" type="button">Export CSV</button>
+                </div>
               </div>
-              <dl class="decision-list">
-                <div><dt>Instrument</dt><dd id="resultSymbol">XAUUSD</dd></div>
-                <div><dt>Direction</dt><dd id="resultDirection">BUY</dd></div>
-                <div><dt>Executable price</dt><dd id="resultPrice">3,374.00</dd></div>
-                <div><dt>Effective R:R</dt><dd id="resultRR">1.22</dd></div>
-                <div><dt>Calculated volume</dt><dd id="resultVolume">0.05 lots</dd></div>
-                <div><dt>Parser confidence</dt><dd id="resultConfidence">99%</dd></div>
-              </dl>
-              <div class="fingerprint-row"><span>Fingerprint</span><code id="resultFingerprint">-</code></div>
+              <div class="table-wrap">
+                <table class="data-table ledger-table">
+                  <thead>
+                    <tr>
+                      <th>Time</th>
+                      <th>Provider</th>
+                      <th>Symbol</th>
+                      <th>Side</th>
+                      <th>Decision</th>
+                      <th>Reason</th>
+                      <th>R:R</th>
+                      <th>Lots</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody id="journalTableBody">
+                    <tr class="empty-row"><td colspan="9">No signals recorded yet.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          </section>
+
+          <!-- ==================== VIEW 5: CHANNELS & SYMBOLS ==================== -->
+          <section class="view-pane" data-view-pane="channels" id="view-channels" hidden>
+            <section class="panel">
+              <div class="panel-head">
+                <div>
+                  <p class="eyebrow">Telegram signal sources</p>
+                  <h2>Providers &amp; Risk Multipliers</h2>
+                </div>
+              </div>
+
+              <div class="providers-grid" id="providersList"></div>
+
+              <form class="add-provider-form" id="addProviderForm">
+                <h3 class="form-subhead">Add Provider</h3>
+                <div class="form-grid form-grid-5">
+                  <label class="field">
+                    <span>Display Name</span>
+                    <input id="newProviderName" type="text" required placeholder="e.g. London Gold Desk" />
+                  </label>
+                  <label class="field">
+                    <span>Chat Ref (@handle or ID)</span>
+                    <input id="newProviderChatRef" class="mono" type="text" placeholder="@london_gold" />
+                  </label>
+                  <label class="field">
+                    <span>Risk Multiplier</span>
+                    <input id="newProviderMult" class="mono" type="number" step="0.05" min="0.05" max="5" value="1.00" />
+                  </label>
+                  <label class="field">
+                    <span>Allowed Symbols (CSV)</span>
+                    <input id="newProviderSymbols" class="mono" type="text" placeholder="Blank = all" />
+                  </label>
+                  <div class="field field-submit">
+                    <button class="btn btn-primary" type="submit">Add Provider</button>
+                  </div>
+                </div>
+              </form>
+            </section>
+
+            <section class="panel">
+              <div class="panel-head">
+                <div>
+                  <p class="eyebrow">Multi-symbol broker mapping</p>
+                  <h2>Symbols Catalog</h2>
+                </div>
+                <div class="suffix-bar">
+                  <label class="inline-label" for="globalSuffixInput">Broker Suffix</label>
+                  <input id="globalSuffixInput" class="mono suffix-input" type="text" placeholder="m, .raw, .pro" />
+                  <button class="btn btn-secondary btn-sm" id="btnApplySuffix" type="button">Apply to All</button>
+                </div>
+              </div>
+
+              <div class="filter-pills asset-filters" id="symbolClassFilters">
+                <button class="pill-btn is-active" type="button" data-asset-filter="">ALL</button>
+                <button class="pill-btn" type="button" data-asset-filter="metals">Metals</button>
+                <button class="pill-btn" type="button" data-asset-filter="fx">FX</button>
+                <button class="pill-btn" type="button" data-asset-filter="indices">Indices</button>
+                <button class="pill-btn" type="button" data-asset-filter="crypto">Crypto</button>
+              </div>
+
+              <div class="table-wrap">
+                <table class="data-table symbols-table">
+                  <thead>
+                    <tr>
+                      <th>On</th>
+                      <th>Canonical</th>
+                      <th>Class</th>
+                      <th>Broker Symbol</th>
+                      <th>Max Spread</th>
+                      <th>Entry Tol.</th>
+                      <th>Max Wait Dev</th>
+                      <th>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody id="symbolsTableBody"></tbody>
+                </table>
+              </div>
+            </section>
+          </section>
+
+          <!-- ==================== VIEW 6: RISK & HUB CONFIG ==================== -->
+          <section class="view-pane" data-view-pane="settings" id="view-settings" hidden>
+            <section class="panel">
+              <div class="panel-head">
+                <div>
+                  <p class="eyebrow">Execution safety gate</p>
+                  <h2>Execution Mode</h2>
+                </div>
+                <span class="mode-pill is-sim" id="settingsModePill">SIMULATION</span>
+              </div>
+              <div class="mode-selector" role="group" aria-label="Execution mode selector">
+                <button class="mode-option is-active" type="button" data-mode-select="SIMULATION">
+                  <strong>SIMULATION</strong>
+                  <small>SQLite paper broker. Zero live capital risk.</small>
+                </button>
+                <button class="mode-option" type="button" data-mode-select="DEMO">
+                  <strong>DEMO</strong>
+                  <small>MT5 demo terminal only. Live accounts blocked.</small>
+                </button>
+                <button class="mode-option is-live-opt" type="button" data-mode-select="LIVE">
+                  <strong>LIVE</strong>
+                  <small>Real MT5 execution. Requires confirmation phrase.</small>
+                </button>
+              </div>
+            </section>
+
+            <form id="settingsForm" class="settings-stack">
+              <section class="panel">
+                <div class="panel-head">
+                  <div>
+                    <p class="eyebrow">Prop-firm protection</p>
+                    <h2>Risk &amp; Drawdown Guards</h2>
+                  </div>
+                </div>
+                <div class="form-grid form-grid-3">
+                  <label class="field">
+                    <span>Risk per trade (%)</span>
+                    <input id="cfgRiskPerTrade" class="mono" type="number" step="0.05" min="0.05" max="10" />
+                  </label>
+                  <label class="field">
+                    <span>Max risk per trade (%)</span>
+                    <input id="cfgMaxRisk" class="mono" type="number" step="0.1" min="0.1" max="20" />
+                  </label>
+                  <label class="field">
+                    <span>Daily loss limit (%)</span>
+                    <input id="cfgDailyLoss" class="mono" type="number" step="0.1" min="0.1" max="50" />
+                  </label>
+                  <label class="field">
+                    <span>Max overall drawdown (%)</span>
+                    <input id="cfgOverallDd" class="mono" type="number" step="0.1" min="0.5" max="100" />
+                  </label>
+                  <label class="field">
+                    <span>Max open risk (%)</span>
+                    <input id="cfgMaxOpenRisk" class="mono" type="number" step="0.1" min="0.1" max="50" />
+                  </label>
+                  <label class="field">
+                    <span>Max open positions</span>
+                    <input id="cfgMaxPositions" class="mono" type="number" step="1" min="1" max="50" />
+                  </label>
+                </div>
+                <label class="toggle-row">
+                  <input id="cfgIncludeFloating" type="checkbox" />
+                  <span>Include floating losses in Daily Drawdown guard</span>
+                </label>
+              </section>
+
+              <section class="panel">
+                <div class="panel-head">
+                  <div>
+                    <p class="eyebrow">Signal validation &amp; entry logic</p>
+                    <h2>Trade &amp; Multi-TP Rules</h2>
+                  </div>
+                </div>
+                <div class="form-grid form-grid-3">
+                  <label class="field">
+                    <span>Min effective R:R</span>
+                    <input id="cfgMinRr" class="mono" type="number" step="0.05" min="0.1" max="20" />
+                  </label>
+                  <label class="field">
+                    <span>Signal expiration (min)</span>
+                    <input id="cfgExpirationMin" class="mono" type="number" step="1" min="1" max="1440" />
+                  </label>
+                  <label class="field">
+                    <span>Min parser confidence</span>
+                    <input id="cfgMinConfidence" class="mono" type="number" step="0.01" min="0.1" max="1" />
+                  </label>
+                  <label class="field">
+                    <span>Multi-TP mode</span>
+                    <select id="cfgMultiTpMode">
+                      <option value="SINGLE_PARTIAL">SINGLE_PARTIAL (Smart min-lot)</option>
+                      <option value="SPLIT_TICKETS">SPLIT_TICKETS</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>TP close percentages (CSV)</span>
+                    <input id="cfgTpPercentages" class="mono" type="text" placeholder="40, 30, 30" />
+                  </label>
+                  <label class="field">
+                    <span>Breakeven after TP index</span>
+                    <select id="cfgBeAfterTp">
+                      <option value="0">0 — TP1</option>
+                      <option value="1">1 — TP2</option>
+                      <option value="2">2 — TP3</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>BE offset price</span>
+                    <input id="cfgBeOffset" class="mono" type="number" step="any" min="0" />
+                  </label>
+                </div>
+                <div class="toggle-stack">
+                  <label class="toggle-row">
+                    <input id="cfgEnterBetter" type="checkbox" />
+                    <span>Enter immediately when market offers a better price than entry zone</span>
+                  </label>
+                  <label class="toggle-row">
+                    <input id="cfgPersistLive" type="checkbox" />
+                    <span>Persist LIVE mode across hub restarts (default OFF for safety)</span>
+                  </label>
+                  <label class="toggle-row is-danger-toggle">
+                    <input id="cfgAllowRemoveSl" type="checkbox" />
+                    <span>Allow Telegram REMOVE SL commands</span>
+                    <span class="chip chip-crimson">HIGH RISK</span>
+                  </label>
+                </div>
+              </section>
+
+              <section class="panel">
+                <div class="panel-head">
+                  <div>
+                    <p class="eyebrow">Time gating</p>
+                    <h2>UTC Trading Session Windows</h2>
+                  </div>
+                </div>
+                <div class="toggle-stack">
+                  <label class="toggle-row">
+                    <input id="cfgSessionEnabled" type="checkbox" />
+                    <span>Enable UTC trading session filter</span>
+                  </label>
+                  <div class="session-checks">
+                    <label class="toggle-chip">
+                      <input id="cfgSessionAsian" type="checkbox" />
+                      <span>Asian 00:00–08:00 UTC</span>
+                    </label>
+                    <label class="toggle-chip">
+                      <input id="cfgSessionLondon" type="checkbox" />
+                      <span>London 07:00–16:00 UTC</span>
+                    </label>
+                    <label class="toggle-chip">
+                      <input id="cfgSessionNewYork" type="checkbox" />
+                      <span>New York 12:00–21:00 UTC</span>
+                    </label>
+                  </div>
+                </div>
+                <div class="form-grid form-grid-2 custom-session-grid">
+                  <label class="field">
+                    <span>Custom Start UTC (HH:MM)</span>
+                    <input id="cfgSessionStart" class="mono" type="text" placeholder="e.g. 08:30" />
+                  </label>
+                  <label class="field">
+                    <span>Custom End UTC (HH:MM)</span>
+                    <input id="cfgSessionEnd" class="mono" type="text" placeholder="e.g. 17:00" />
+                  </label>
+                </div>
+              </section>
+
+              <div class="settings-save-bar">
+                <span class="muted" id="settingsSavedNote">Changes persist to SQLite immediately.</span>
+                <button class="btn btn-primary" type="submit" id="btnSaveSettings">Save Configuration</button>
+              </div>
+            </form>
+
+            <div class="settings-bottom-grid">
+              <section class="panel">
+                <div class="panel-head">
+                  <div>
+                    <p class="eyebrow">Remote access security</p>
+                    <h2>Dashboard PIN Lock</h2>
+                  </div>
+                  <span class="chip chip-neutral" id="pinStatusChip">DISABLED</span>
+                </div>
+                <p class="muted panel-desc">Protect LAN/mobile dashboard access with a PBKDF2-hashed PIN (minimum 4 characters).</p>
+                <div class="pin-controls">
+                  <input id="newPinInput" class="mono" type="password" inputmode="numeric" minlength="4" placeholder="Enter new PIN (4+ chars)" autocomplete="new-password" />
+                  <button class="btn btn-primary btn-sm" id="btnSetPin" type="button">Enable / Update PIN</button>
+                  <button class="btn btn-danger-outline btn-sm" id="btnDisablePin" type="button" hidden>Disable PIN</button>
+                </div>
+              </section>
+
+              <section class="panel">
+                <div class="panel-head">
+                  <div>
+                    <p class="eyebrow">Host telemetry &amp; paper reset</p>
+                    <h2>Diagnostics &amp; Reset</h2>
+                  </div>
+                  <span class="chip chip-neutral mono" id="diagPlatformChip">—</span>
+                </div>
+                <div class="diag-grid">
+                  <div class="diag-card">
+                    <strong>Telegram Listener</strong>
+                    <span class="mono" id="diagTelegram">—</span>
+                  </div>
+                  <div class="diag-card">
+                    <strong>MetaTrader 5 Bridge</strong>
+                    <span class="mono" id="diagMt5">—</span>
+                  </div>
+                </div>
+                <div class="paper-reset-bar">
+                  <label class="field">
+                    <span>Paper Starting Balance ($)</span>
+                    <input id="resetPaperBalance" class="mono" type="number" step="100" min="100" value="10000" />
+                  </label>
+                  <label class="toggle-chip">
+                    <input id="resetPaperClearDedupe" type="checkbox" />
+                    <span>Clear dedupe cache</span>
+                  </label>
+                  <button class="btn btn-danger-outline" id="btnResetPaper" type="button">Reset Paper Account</button>
+                </div>
+              </section>
             </div>
           </section>
-        </div>
-
-        <section class="activity-panel" id="activity">
-          <div class="section-heading">
-            <div>
-              <p class="eyebrow">Decision ledger</p>
-              <h2>Recent Activity</h2>
-            </div>
-            <button class="text-button" id="clearActivityButton" type="button">Clear activity</button>
-          </div>
-          <div class="table-wrap">
-            <table>
-              <thead>
-                <tr><th>Time</th><th>Provider</th><th>Signal</th><th>Market</th><th>Decision</th><th>R:R</th><th>Volume</th></tr>
-              </thead>
-              <tbody id="activityBody">
-                <tr class="empty-row"><td colspan="7">No signals analyzed in this session.</td></tr>
-              </tbody>
-            </table>
-          </div>
-        </section>
-
-        <section class="risk-panel" id="risk-controls">
-          <div class="section-heading">
-            <div>
-              <p class="eyebrow">Account protection</p>
-              <h2>Risk Controls</h2>
-            </div>
-            <span class="saved-state" id="savedState">Local simulation profile</span>
-          </div>
-          <div class="risk-grid">
-            <label class="field range-field">
-              <span>Risk per trade <output id="riskOutput">0.50%</output></span>
-              <input id="riskPercent" type="range" min="0.1" max="2" value="0.5" step="0.1" />
-              <small>0.10%</small><small>2.00%</small>
-            </label>
-            <label class="field"><span>Balance</span><input id="accountBalance" type="number" min="1" step="100" value="10000" /></label>
-            <label class="field"><span>Equity</span><input id="accountEquity" type="number" min="1" step="100" value="10000" /></label>
-            <label class="field"><span>Daily realized P&amp;L</span><input id="dailyPnl" type="number" step="10" value="0" /></label>
-            <label class="field"><span>Open risk %</span><input id="openRisk" type="number" min="0" max="100" step="0.1" value="0" /></label>
-            <label class="field"><span>Open positions</span><input id="openPositions" type="number" min="0" step="1" value="0" /></label>
-          </div>
-        </section>
-      </main>
+        </main>
+      </div>
     </div>
 
-    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+    <!-- ==================== MODALS ==================== -->
+    <div class="modal-backdrop" id="killSwitchModal" role="dialog" aria-modal="true" aria-labelledby="ksModalTitle" hidden>
+      <div class="modal-card">
+        <div class="modal-head">
+          <h2 id="ksModalTitle">Emergency Kill-Switch</h2>
+          <button class="icon-close" type="button" data-close-modal="killSwitchModal" aria-label="Close">×</button>
+        </div>
+        <p class="muted" id="ksModalDesc">Halts all new order executions immediately across every channel.</p>
+        <div id="ksTripFields">
+          <label class="field">
+            <span>Reason</span>
+            <input id="ksReasonInput" type="text" value="Manual emergency kill-switch" />
+          </label>
+          <div class="toggle-stack modal-checks">
+            <label class="toggle-row">
+              <input id="ksCloseAll" type="checkbox" />
+              <span>Close all open positions immediately</span>
+            </label>
+            <label class="toggle-row">
+              <input id="ksCancelWaiting" type="checkbox" />
+              <span>Cancel all waiting-entry signals</span>
+            </label>
+          </div>
+        </div>
+        <div class="modal-actions">
+          <button class="btn btn-ghost" type="button" data-close-modal="killSwitchModal">Cancel</button>
+          <button class="btn btn-kill" type="button" id="btnConfirmKillSwitch">Trip Kill-Switch</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="modal-backdrop" id="liveModeModal" role="dialog" aria-modal="true" aria-labelledby="liveModalTitle" hidden>
+      <div class="modal-card">
+        <div class="modal-head">
+          <h2 id="liveModalTitle">Arm LIVE Execution Mode</h2>
+          <button class="icon-close" type="button" data-close-modal="liveModeModal" aria-label="Close">×</button>
+        </div>
+        <div class="warning-callout">
+          LIVE mode sends real orders to your connected MetaTrader 5 account. Type <strong>ENABLE LIVE</strong> verbatim below to arm live execution.
+        </div>
+        <label class="field">
+          <span>Confirmation phrase</span>
+          <input id="liveConfirmInput" class="mono" type="text" placeholder="ENABLE LIVE" autocomplete="off" />
+        </label>
+        <div class="modal-actions">
+          <button class="btn btn-ghost" type="button" data-close-modal="liveModeModal">Cancel</button>
+          <button class="btn btn-kill" type="button" id="btnConfirmLiveMode" disabled>Arm LIVE Mode</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="modal-backdrop" id="editPositionModal" role="dialog" aria-modal="true" aria-labelledby="editPosTitle" hidden>
+      <div class="modal-card">
+        <div class="modal-head">
+          <h2 id="editPosTitle">Modify Position SL / TP</h2>
+          <button class="icon-close" type="button" data-close-modal="editPositionModal" aria-label="Close">×</button>
+        </div>
+        <p class="muted mono" id="editPosMeta">—</p>
+        <div class="form-grid form-grid-2">
+          <label class="field">
+            <span>Stop Loss</span>
+            <input id="editPosSl" class="mono" type="number" step="any" min="0" />
+          </label>
+          <label class="field">
+            <span>Take Profit</span>
+            <input id="editPosTp" class="mono" type="number" step="any" min="0" />
+          </label>
+        </div>
+        <div class="modal-actions">
+          <button class="btn btn-ghost" type="button" data-close-modal="editPositionModal">Cancel</button>
+          <button class="btn btn-primary" type="button" id="btnSavePositionEdit">Apply Modification</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== PIN UNLOCK OVERLAY ==================== -->
+    <div class="pin-overlay" id="pinOverlay" role="dialog" aria-modal="true" aria-labelledby="pinOverlayTitle" hidden>
+      <form class="pin-card" id="pinUnlockForm">
+        <div class="pin-logo-frame">
+          <img src="/assets/mtc-logo.png" alt="Master Trade Copier" class="brand-logo" />
+        </div>
+        <h2 id="pinOverlayTitle">Terminal Locked</h2>
+        <p class="muted">Enter your dashboard PIN to unlock Master Trade Copier v2.0.0.</p>
+        <input
+          id="pinUnlockInput"
+          class="mono pin-input"
+          type="password"
+          inputmode="numeric"
+          placeholder="••••••"
+          autocomplete="current-password"
+          required
+        />
+        <p class="pin-error" id="pinUnlockError" hidden></p>
+        <button class="btn btn-primary btn-block" type="submit" id="btnUnlockSubmit">Unlock Terminal</button>
+      </form>
+    </div>
+
+    <div class="toast-stack" id="toastStack" role="status" aria-live="polite"></div>
     <script src="/app.js" defer></script>
   </body>
 </html>

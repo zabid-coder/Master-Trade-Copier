@@ -1,13 +1,13 @@
 {
   "name": "Master Trade Copier",
   "short_name": "MTC",
-  "description": "Cross-platform dashboard for the Master Trade Copier Windows trading hub.",
+  "description": "Master Trade Copier v2.0.0 — Institutional Trading Hub for Telegram signal intelligence, prop-firm risk control, and MT5 execution.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "orientation": "any",
-  "background_color": "#f1f2ee",
-  "theme_color": "#111311",
+  "background_color": "#0B0D10",
+  "theme_color": "#0B0D10",
   "categories": ["finance", "business", "productivity"],
   "icons": [
     {
