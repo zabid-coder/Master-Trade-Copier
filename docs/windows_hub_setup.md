@@ -6,6 +6,8 @@ An always-on Windows PC hosts the unified **Master Trade Copier v2.0.0** Trading
 
 ### Option A — Prebuilt Windows Release Zip (No Python Required)
 
+`Master-Trade-Copier-Windows.zip` bundles the standalone `Master Trade Copier.exe` with both the **Telethon** and **MetaTrader5** adapters included (the separate macOS `.app` release is for Simulation & Local Review only, since MetaTrader 5 is Windows-native).
+
 1. Download **`Master-Trade-Copier-Windows.zip`** from the repository's GitHub Releases page and extract it to a permanent folder (for example `C:\MasterTradeCopier`).
 2. Inside the extracted folder you will find `Master Trade Copier\Master Trade Copier.exe`, `scripts\setup_windows.ps1`, `scripts\start_windows_hub.ps1`, and this guide.
 3. Verify the binary offline if desired:
@@ -20,7 +22,7 @@ An always-on Windows PC hosts the unified **Master Trade Copier v2.0.0** Trading
 .\scripts\start_windows_hub.ps1 -NoTelegram -OpenBrowser
 ```
 
-> If you also want live Telegram ingestion with the packaged exe, set `MTC_TELEGRAM_API_ID`, `MTC_TELEGRAM_API_HASH`, `MTC_TELEGRAM_CHATS` (and optional `MTC_ACCESS_PIN`) in your Windows user environment and create the session via the source setup below, then run `.\scripts\start_windows_hub.ps1`.
+> To enable live Telegram ingestion with the bundled `.exe`, set `MTC_TELEGRAM_API_ID`, `MTC_TELEGRAM_API_HASH`, `MTC_TELEGRAM_CHATS` (and optional `MTC_ACCESS_PIN`) in your Windows user environment, create your Telegram `.session` file once (via Option B's `scripts\connect_telegram.py`), and launch `.\scripts\start_windows_hub.ps1`.
 
 ### Option B — Source Setup (Full Telegram & MT5 Integration)
 

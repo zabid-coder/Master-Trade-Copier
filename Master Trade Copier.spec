@@ -1,24 +1,37 @@
 # -*- mode: python ; coding: utf-8 -*-
+import importlib.util
 import sys
 
+from PyInstaller.utils.hooks import collect_dynamic_libs, collect_submodules
+
 block_cipher = None
+
+binaries = []
+hiddenimports = [
+    "trade_copier",
+    "trade_copier.web_server",
+    "trade_copier.hub",
+    "trade_copier.storage",
+    "trade_copier.auth",
+    "trade_copier.execution",
+    "trade_copier.position_manager",
+    "trade_copier.mt5_adapter",
+    "trade_copier.telegram_listener",
+]
+
+if importlib.util.find_spec("telethon") is not None:
+    hiddenimports += collect_submodules("telethon")
+
+if sys.platform == "win32" and importlib.util.find_spec("MetaTrader5") is not None:
+    hiddenimports.append("MetaTrader5")
+    binaries += collect_dynamic_libs("MetaTrader5")
 
 a = Analysis(
     ["trade_copier/launcher.py"],
     pathex=["."],
-    binaries=[],
+    binaries=binaries,
     datas=[("web", "web"), ("MTC Logo.png", ".")],
-    hiddenimports=[
-        "trade_copier",
-        "trade_copier.web_server",
-        "trade_copier.hub",
-        "trade_copier.storage",
-        "trade_copier.auth",
-        "trade_copier.execution",
-        "trade_copier.position_manager",
-        "trade_copier.mt5_adapter",
-        "trade_copier.telegram_listener",
-    ],
+    hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

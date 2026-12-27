@@ -27,11 +27,11 @@ TP2 3395
 TP3 3410"""
 
 
-def _default_db_path() -> Path:
-    # Avoid writing SQLite inside a signed/translocated macOS .app bundle.
-    if getattr(sys, "frozen", False) and sys.platform == "darwin":
-        return Path.home() / "Library" / "Application Support" / "MasterTradeCopier" / "mtc.db"
-    return default_data_dir() / "mtc.db"
+def _browser_url(host: str, port: int) -> str:
+    target_host = "127.0.0.1" if host in {"0.0.0.0", "::", ""} else host
+    if ":" in target_host and not target_host.startswith("["):
+        target_host = f"[{target_host}]"
+    return f"http://{target_host}:{port}"
 
 
 def run_smoke_test() -> dict[str, Any]:
@@ -83,6 +83,7 @@ class _TelegramBridge:
 
     def __init__(self, hub: TradingHub) -> None:
         self.hub = hub
+        self._state_lock = threading.Lock()
         self._thread: threading.Thread | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._stop_async: asyncio.Event | None = None
@@ -123,10 +124,12 @@ class _TelegramBridge:
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
         stop_async = asyncio.Event()
-        self._loop = loop
-        self._stop_async = stop_async
-        if self._stop_requested.is_set():
-            stop_async.set()
+        with self._state_lock:
+            if self._stop_requested.is_set():
+                loop.close()
+                return
+            self._loop = loop
+            self._stop_async = stop_async
 
         listener = TelegramSignalListener(
             TelegramConfig(
@@ -190,15 +193,20 @@ class _TelegramBridge:
             try:
                 loop.close()
             finally:
-                self._loop = None
-                self._stop_async = None
+                with self._state_lock:
+                    self._loop = None
+                    self._stop_async = None
 
     def stop(self) -> None:
-        self._stop_requested.set()
-        loop = self._loop
-        stop_async = self._stop_async
-        if loop is not None and stop_async is not None and loop.is_running():
-            loop.call_soon_threadsafe(stop_async.set)
+        with self._state_lock:
+            self._stop_requested.set()
+            loop = self._loop
+            stop_async = self._stop_async
+        if loop is not None and stop_async is not None:
+            try:
+                loop.call_soon_threadsafe(stop_async.set)
+            except RuntimeError:
+                pass
         if self._thread is not None and self._thread.is_alive():
             self._thread.join(timeout=3.0)
 
@@ -243,7 +251,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(payload), flush=True)
         return 0 if payload["success"] else 1
 
-    db_path = Path(args.db).expanduser() if args.db else _default_db_path()
+    db_path = Path(args.db).expanduser() if args.db else default_data_dir() / "mtc.db"
     hub = TradingHub(db_path=db_path)
     hub.start_background_loop()
 
@@ -253,21 +261,26 @@ def main(argv: list[str] | None = None) -> int:
         telegram_bridge.start()
 
     server = create_server(args.host, args.port, hub=hub)
-    url = f"http://{args.host}:{args.port}"
+    url = _browser_url(args.host, server.server_port)
     print(f"{APP_NAME} v{__version__} running at {url}", flush=True)
     print(f"Mode: {hub.execution.current_mode().value} | Database: {db_path}", flush=True)
     if hub.execution.current_mode() == HubMode.SIMULATION:
         print("Safety: Simulation mode active (paper ledger only; MT5 orders disabled).", flush=True)
 
+    browser_timer: threading.Timer | None = None
     should_open_browser = args.open_browser or (getattr(sys, "frozen", False) and not args.no_browser)
     if should_open_browser:
-        threading.Timer(0.6, lambda: webbrowser.open(url)).start()
+        browser_timer = threading.Timer(0.6, lambda: webbrowser.open(url))
+        browser_timer.daemon = True
+        browser_timer.start()
 
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         print("\nShutting down Master Trade Copier...", flush=True)
     finally:
+        if browser_timer is not None:
+            browser_timer.cancel()
         if telegram_bridge is not None:
             telegram_bridge.stop()
         server.shutdown()

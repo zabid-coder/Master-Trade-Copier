@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -18,6 +19,8 @@ def default_data_dir(
     local_app_data = values.get("LOCALAPPDATA")
     if (platform_name or os.name) == "nt" and local_app_data:
         return Path(local_app_data) / "MasterTradeCopier"
+    if platform_name is None and getattr(sys, "frozen", False) and sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "MasterTradeCopier"
     return PROJECT_ROOT / "runtime"
 
 

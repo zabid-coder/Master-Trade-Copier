@@ -67,8 +67,8 @@ node --check web/app.js && node --check web/service-worker.js
 
 Tag pushes matching `v*` run the all-platform GitHub Actions workflow (`.github/workflows/build.yml`), which verifies Ubuntu, macOS, and Windows and publishes:
 
-- **`Master-Trade-Copier-Windows.zip`**: Packaged `Master Trade Copier\Master Trade Copier.exe`, `scripts/setup_windows.ps1`, `scripts/start_windows_hub.ps1`, `docs/windows_hub_setup.md`, `README.md`, and `LICENSE`.
-- **`Master-Trade-Copier-macOS.zip`**: Packaged `Master Trade Copier.app` bundle (with local SQLite data stored under `~/Library/Application Support/MasterTradeCopier/mtc.db`).
+- **`Master-Trade-Copier-Windows.zip`**: Standalone `Master Trade Copier\Master Trade Copier.exe` with the **Telethon** and **MetaTrader5** adapters bundled in (set env vars + authenticate your Telegram session once for live ingestion, or run directly in `SIMULATION` mode), plus `scripts/setup_windows.ps1`, `scripts/start_windows_hub.ps1`, `docs/windows_hub_setup.md`, `README.md`, and `LICENSE`.
+- **`Master-Trade-Copier-macOS.zip`**: Simulation & Local Review `Master Trade Copier.app` bundle (macOS does not run native Windows MetaTrader 5; local SQLite data and sessions are stored under `~/Library/Application Support/MasterTradeCopier/`).
 
 Each packaged binary is smoke-tested with `--smoke-test` in CI before upload.
 

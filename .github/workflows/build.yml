@@ -94,8 +94,8 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install package and PyInstaller
-        run: python -m pip install --upgrade pip && python -m pip install -e ".[dev]"
+      - name: Install package, adapters, and PyInstaller
+        run: python -m pip install --upgrade pip && python -m pip install -e ".[dev,telegram,mt5]"
 
       - name: Build Windows bundle
         run: python -m PyInstaller --noconfirm "Master Trade Copier.spec"

@@ -1,10 +1,14 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "master-trade-copier"
 version = "2.0.0"
 description = "Institutional Telegram to MT5 Trading Hub with prop-firm risk control, Smart Multi-TP management, and Dark Terminal PWA."
 readme = "README.md"
 requires-python = ">=3.11"
-license = { text = "MIT" }
+license = "MIT"
 authors = [
   { name = "Zabid Al Muttaki" }
 ]
@@ -27,6 +31,10 @@ dev = [
   "pytest>=8.0",
   "pyinstaller>=6.0"
 ]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["trade_copier*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
